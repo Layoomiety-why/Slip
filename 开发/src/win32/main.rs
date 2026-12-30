@@ -1,0 +1,1072 @@
+#![windows_subsystem = "windows"]
+mod backend;
+mod card_menu;
+mod input;
+#[path = "../notes/mod.rs"]
+mod notes;
+mod picker;
+mod probe;
+mod rich;
+#[path = "../storage/mod.rs"]
+mod storage;
+#[path = "../transfer/mod.rs"]
+mod transfer;
+use backend::{alert, ok, stamp, Library};
+use probe::{probe, run_config};
+mod layout;
+mod model;
+mod paint;
+#[cfg(test)]
+mod tests;
+use chrono::{Datelike, Days, Local};
+use model::*;
+use paint::*;
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    ptr::{null, null_mut},
+    time::Instant,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::{
+        DataExchange::*,
+        LibraryLoader::GetModuleHandleW,
+        Memory::*,
+        Ole::{CF_BITMAP, CF_UNICODETEXT},
+    },
+    UI::{
+        Controls::{
+            EM_GETLINECOUNT, EM_REPLACESEL, EM_SETCUEBANNER, EM_SETLIMITTEXT, EM_SETMARGINS,
+            EM_SETSEL,
+        },
+        HiDpi::*,
+        Input::KeyboardAndMouse::*,
+        Shell::SetCurrentProcessExplicitAppUserModelID,
+        WindowsAndMessaging::*,
+    },
+};
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+unsafe fn read(e: HWND) -> String {
+    let mut v = vec![0; GetWindowTextLengthW(e) as usize + 1];
+    let len = GetWindowTextW(e, v.as_mut_ptr(), v.len() as _);
+    String::from_utf16_lossy(&v[..len as usize])
+        .replace("\r\n", "\n")
+        .replace(['\r', '\u{b}'], "\n")
+}
+unsafe fn set(e: HWND, s: &str) {
+    SetWindowTextW(e, wide(&s.replace('\n', "\r\n")).as_ptr());
+    let end = s.encode_utf16().count();
+    SendMessageW(e, EM_SETSEL, end, end as _);
+    if GetWindowLongW(e, GWL_STYLE) & ES_MULTILINE != 0 {
+        rich::style(e);
+    }
+}
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Go(String),
+    Fold(String),
+    PinTag(String),
+    Save,
+    Cancel,
+    Edit(usize),
+    Menu(usize),
+    Choose(usize, isize),
+    Filter,
+    Clear,
+    Zoom(String),
+
+    Remove(String),
+    Library,
+    Export,
+    Batch,
+    Done,
+    Copy,
+    Select(usize),
+    Restore(usize),
+}
+struct Hit(i32, i32, i32, i32, Act);
+thread_local! {static UI:RefCell<Option<App>>=const{RefCell::new(None)};}
+struct App {
+    win: HWND,
+    editor: HWND,
+    search: HWND,
+    fonts: Fonts,
+    notes: Vec<Note>,
+    pics: HashMap<String, Photo>,
+    view: String,
+    editing: usize,
+    lib: Library,
+    more: bool,
+    fold: BTreeSet<String>,
+    pinned: BTreeSet<String>,
+    hits: Vec<Hit>,
+    scroll: i32,
+    side: i32,
+    max: i32,
+    max_side: i32,
+    left: i32,
+    filter: i32,
+    only_img: bool,
+    oldest: bool,
+    words: Vec<String>,
+    total: usize,
+    searching: bool,
+    previous_scroll: i32,
+    random: i64,
+    zoom: Option<String>,
+    hover: Option<Act>,
+    sel: Option<BTreeSet<usize>>,
+    list: Vec<usize>,
+    tags: BTreeMap<String, usize>,
+    daycounts: BTreeMap<String, usize>,
+    count: usize,
+    days: i64,
+    layout_dirty: bool,
+    heights: HashMap<usize, i32>,
+    layout_width: i32,
+    exercise: i32,
+    benchmark: bool,
+    picker: picker::Picker,
+    previous_batch: Vec<usize>,
+    skip_release: bool,
+}
+impl App {
+    unsafe fn init(win: HWND, lib: Library) -> Self {
+        let fonts = Fonts::new(GetDpiForWindow(win) as _);
+        rich::load();
+        let make = |style| {
+            let e = CreateWindowExW(
+                0,
+                wide(if style == ES_AUTOHSCROLL as u32 {
+                    "EDIT"
+                } else {
+                    "RICHEDIT50W"
+                })
+                .as_ptr(),
+                null(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | style,
+                0,
+                0,
+                0,
+                0,
+                win,
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!e.is_null());
+            SendMessageW(e, WM_SETFONT, fonts.handles[0] as _, 0);
+            SendMessageW(e, EM_SETMARGINS, 3, 0);
+            SendMessageW(
+                e,
+                EM_SETLIMITTEXT,
+                if style == ES_AUTOHSCROLL as u32 {
+                    512
+                } else {
+                    200000
+                },
+                0,
+            );
+            e
+        };
+        let editor = make((ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL) as u32);
+        rich::init(editor);
+        let search = make(ES_AUTOHSCROLL as u32);
+        SendMessageW(search, EM_SETCUEBANNER, 1, wide("Ctrl+K").as_ptr() as _);
+        let mut app = Self {
+            win,
+            fonts,
+            editor,
+            search,
+            notes: Vec::new(),
+            pics: HashMap::new(),
+            view: "@all".into(),
+            editing: 0,
+            lib,
+            more: false,
+            fold: BTreeSet::new(),
+            pinned: BTreeSet::new(),
+            hits: vec![],
+            scroll: 0,
+            side: 0,
+            max: 0,
+            max_side: 0,
+            left: 0,
+            filter: 0,
+            only_img: false,
+            oldest: false,
+            words: vec![],
+            total: 0,
+            searching: false,
+            previous_scroll: 0,
+            random: 0,
+            zoom: None,
+            hover: None,
+            sel: None,
+            list: vec![],
+            tags: BTreeMap::new(),
+            daycounts: BTreeMap::new(),
+            count: 0,
+            days: 0,
+            layout_dirty: true,
+            heights: HashMap::new(),
+            layout_width: 0,
+            exercise: 0,
+            benchmark: false,
+            picker: Default::default(),
+            previous_batch: vec![],
+            skip_release: false,
+        };
+        app.reset();
+        app
+    }
+    fn prefix(&self) -> String {
+        self.current_view().initial()
+    }
+    unsafe fn focus_editor(&self) {
+        if IsWindowVisible(self.editor) != 0 {
+            SetFocus(self.editor);
+        } else {
+            PostMessageW(self.win, WM_APP + 1, 0, 0);
+        }
+    }
+    unsafe fn menu(&self, labels: &[&str]) -> u32 {
+        let m = CreatePopupMenu();
+        for (i, label) in labels.iter().enumerate() {
+            AppendMenuW(m, MF_STRING, i + 1, wide(label).as_ptr());
+        }
+        let mut p = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut p);
+        let id = TrackPopupMenu(
+            m,
+            TPM_RETURNCMD | TPM_RIGHTALIGN,
+            p.x,
+            p.y,
+            0,
+            self.win,
+            null(),
+        ) as u32;
+        DestroyMenu(m);
+        id
+    }
+    unsafe fn act(&mut self, a: Act, right: bool, dbl: bool) {
+        if self.zoom.take().is_some() {
+            self.layout_dirty = true;
+            return;
+        }
+        if right {
+            if let Act::Go(t) = a {
+                if !t.starts_with('@')
+                    && self.menu(&[if self.pinned.contains(&t) {
+                        "取消置顶"
+                    } else {
+                        "置顶标签"
+                    }]) == 1
+                {
+                    self.act(Act::PinTag(t), false, false)
+                }
+            }
+            return;
+        }
+        match a {
+            Act::Go(v) => {
+                if !self.remember() {
+                    return;
+                }
+                KillTimer(self.win, 85);
+                self.oldest = false;
+                if self.view == "@rand" && !self.searching {
+                    self.previous_batch = self.notes.iter().map(|n| n.id).collect();
+                }
+                self.view = v;
+                self.scroll = 0;
+                self.filter = 0;
+                self.only_img = false;
+                self.random = Local::now().timestamp_micros();
+                self.sel = None;
+                set(self.search, "");
+                self.reset();
+                self.focus_editor();
+            }
+            Act::Fold(t) => {
+                if !self.fold.remove(&t) {
+                    self.fold.insert(t);
+                }
+            }
+            Act::PinTag(t) => {
+                if ok(self.lib.db.favorite(&t)).is_none() {
+                    return;
+                }
+                if !self.pinned.remove(&t) {
+                    self.pinned.insert(t);
+                }
+            }
+            Act::Save => self.save(),
+            Act::Cancel => {
+                if ok(self.lib.db.write_draft(&self.key(), "")).is_none() {
+                    return;
+                }
+                self.reset();
+            }
+            Act::Edit(i) => {
+                if self.sel.is_some() {
+                    self.act(Act::Select(i), false, false)
+                } else if dbl && self.view != "@trash" {
+                    if !self.remember() {
+                        return;
+                    }
+                    let Some(n) = self.notes.iter().find(|n| n.id == i) else {
+                        return;
+                    };
+                    self.editing = i;
+                    let raw = ok(self.lib.db.draft(&self.key()))
+                        .flatten()
+                        .unwrap_or_else(|| n.body.clone());
+                    set(self.editor, &raw);
+                    self.layout_dirty = true;
+                    self.focus_editor();
+                }
+            }
+            Act::Menu(i) => {
+                let Some(n) = self.notes.iter().position(|n| n.id == i) else {
+                    return;
+                };
+                self.card_menu(
+                    i,
+                    [
+                        "编辑",
+                        "复制纯文本",
+                        "复制 Markdown",
+                        if self.notes[n].pinned {
+                            "取消置顶"
+                        } else {
+                            "置顶"
+                        },
+                        "多选",
+                        "删除",
+                    ],
+                );
+            }
+            Act::Choose(i, item) => {
+                let Some(n) = self.notes.iter().position(|n| n.id == i) else {
+                    return;
+                };
+                match item {
+                    1 => self.act(Act::Edit(i), false, true),
+                    2 => {
+                        let mut plain = String::new();
+                        for p in &self.notes[n].parts {
+                            match p {
+                                Piece::Text(s, _) => plain.push_str(s),
+                                Piece::Tag(s) => plain.push_str(&format!("#{s}")),
+                                Piece::Break => plain.push_str("\r\n"),
+                                _ => {}
+                            }
+                        }
+                        copy_text(self.win, &plain)
+                    }
+                    3 => copy_text(self.win, &self.notes[n].body),
+                    4 => {
+                        self.scroll = 0;
+                        self.toggle(i, false);
+                    }
+                    5 => self.sel = Some([i].into_iter().collect()),
+                    6 => self.toggle(i, true),
+                    _ => {}
+                }
+            }
+            Act::Clear => {
+                set(self.search, "");
+                self.search_now();
+                self.focus_editor();
+            }
+            Act::Filter => {
+                if self.editing != 0 {
+                    if !self.remember() {
+                        return;
+                    }
+                    self.reset();
+                }
+                let choice = self.menu(&[
+                    "全部时间",
+                    "近 7 天",
+                    "近 30 天",
+                    "本周新增",
+                    if self.only_img {
+                        "取消仅含图片"
+                    } else {
+                        "只看含图片"
+                    },
+                    "重置筛选",
+                    "今天",
+                    "自定义日期范围…",
+                    if self.oldest {
+                        "最新优先"
+                    } else {
+                        "最早优先"
+                    },
+                ]);
+                match choice {
+                    1..=4 => self.filter = choice as i32 - 1,
+                    5 => self.only_img ^= true,
+                    7 => self.filter = 4,
+                    8 => {
+                        let today = Local::now().date_naive();
+                        let prefix = read(self.search)
+                            .split_whitespace()
+                            .filter(|t| storage::date_range(t).is_none())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let value = format!("{}..{}", today - Days::new(30), today);
+                        set(self.search, &format!("{value} {prefix}"));
+                        self.filter = 0;
+                        self.search_now();
+                        SetFocus(self.search);
+                        SendMessageW(self.search, EM_SETSEL, 0, 22);
+                        return;
+                    }
+                    9 => self.oldest = !self.oldest,
+                    6 => {
+                        self.oldest = false;
+                        let old = read(self.search);
+                        if old
+                            .split_whitespace()
+                            .any(|t| storage::date_range(t).is_some())
+                        {
+                            set(
+                                self.search,
+                                &old.split_whitespace()
+                                    .filter(|t| storage::date_range(t).is_none())
+                                    .collect::<Vec<_>>()
+                                    .join(" "),
+                            );
+                        }
+                        self.filter = 0;
+                        self.only_img = false
+                    }
+                    _ => {}
+                }
+                self.scroll = 0;
+                self.refresh();
+            }
+            Act::Zoom(t) => {
+                self.pics.remove(&t);
+                self.zoom = Some(t);
+                self.layout_dirty = true;
+            }
+            Act::Remove(t) => {
+                let s = read(self.editor);
+                let mut src = s.clone();
+                if let Some((start, _)) = s.split_once(&format!("](slip:{t})")) {
+                    if let Some(idx) = start.rfind("![") {
+                        src.replace_range(idx..start.len() + 8 + t.len(), "")
+                    }
+                }
+                set(self.editor, &src);
+            }
+
+            Act::Library => {
+                ok(self.library_menu());
+            }
+            Act::Export => {
+                ok(self.export_selected());
+            }
+            Act::Batch => {
+                if let Some(rows) = ok(self.lib.db.list(&self.query(), -1, 0)) {
+                    self.sel = Some(rows.iter().map(|n| n.id as usize).collect())
+                }
+            }
+            Act::Done => self.sel = None,
+            Act::Copy => {
+                if let Some(rows) = ok(self.selected()) {
+                    if !rows.is_empty() {
+                        copy_text(
+                            self.win,
+                            &rows
+                                .iter()
+                                .map(|n| n.body.as_str())
+                                .collect::<Vec<_>>()
+                                .join("\r\n\r\n---\r\n\r\n"),
+                        )
+                    }
+                }
+            }
+            Act::Select(i) => {
+                if let Some(ids) = &mut self.sel {
+                    if !ids.remove(&i) {
+                        ids.insert(i);
+                    }
+                }
+            }
+            Act::Restore(i) => self.toggle(i, true),
+        }
+    }
+    fn hit(&self, x: i32, y: i32) -> Option<Act> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|Hit(l, t, w, h, _)| x >= *l && y >= *t && x < l + w && y < t + h)
+            .map(|h| h.4.clone())
+    }
+}
+unsafe fn redraw(w: HWND) {
+    InvalidateRect(w, null(), 0);
+}
+unsafe fn point(w: HWND, b: LPARAM, screen: bool) -> (i32, i32) {
+    let mut p = POINT {
+        x: b as i16 as i32,
+        y: (b >> 16) as i16 as i32,
+    };
+    if screen {
+        ScreenToClient(w, &mut p);
+    }
+    let dpi = GetDpiForWindow(w) as i32;
+    (dip(p.x, dpi), dip(p.y, dpi))
+}
+unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
+    let w = u.win;
+    let d = u.fonts.dpi;
+    if msg == WM_APP + 1 {
+        if IsWindowVisible(u.editor) != 0 {
+            SetFocus(u.editor);
+        }
+        return Some(0);
+    }
+    match msg {
+        WM_PAINT => {
+            let mut ps = std::mem::zeroed();
+            let dc = BeginPaint(w, &mut ps);
+            let mut r: RECT = std::mem::zeroed();
+            GetClientRect(w, &mut r);
+            if r.right > 0 && r.bottom > 0 {
+                let buffer = CreateCompatibleDC(dc);
+                let bmp = CreateCompatibleBitmap(dc, r.right, r.bottom);
+                let old = SelectObject(buffer, bmp);
+                SetBkMode(buffer, TRANSPARENT as _);
+                let original = SelectObject(buffer, u.fonts.handles[0]);
+                let c = Canvas {
+                    dc: buffer,
+                    d,
+                    f: u.fonts.handles.clone(),
+                };
+                u.layout_dirty = false;
+                u.draw(&c, dip(r.right, d), dip(r.bottom, d));
+                BitBlt(dc, 0, 0, r.right, r.bottom, buffer, 0, 0, SRCCOPY);
+                SelectObject(buffer, original);
+                SelectObject(buffer, old);
+                DeleteObject(bmp);
+                DeleteDC(buffer);
+            }
+            EndPaint(w, &ps);
+            if u.layout_dirty {
+                redraw(w)
+            }
+        }
+        WM_DPICHANGED => {
+            let rect = &*(b as *const RECT);
+            let f = Fonts::new((a & 65535) as _);
+            for e in [u.search, u.editor] {
+                SendMessageW(e, WM_SETFONT, f.handles[0] as _, 1);
+            }
+            u.fonts = f;
+            rich::style(u.editor);
+            u.heights.clear();
+            SetWindowPos(
+                w,
+                null_mut(),
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+            redraw(w)
+        }
+        WM_SIZE => {
+            u.picker.hide();
+            redraw(w)
+        }
+        WM_MOVE | WM_LBUTTONDOWN | WM_ACTIVATEAPP => {
+            u.picker.hide();
+            return None;
+        }
+        x if x == WM_APP + 2 => {
+            rich::style(u.editor);
+            u.suggest()
+        }
+        card_menu::CHOOSE => {
+            u.act(Act::Choose(a, b), false, false);
+            redraw(w);
+        }
+        WM_COMMAND => {
+            if (a >> 16) == EN_KILLFOCUS as usize {
+                u.picker.hide();
+            }
+            if (a >> 16) == EN_CHANGE as usize {
+                if b as HWND == u.editor {
+                    SetTimer(w, 81, 400, None);
+                    PostMessageW(w, WM_APP + 2, 0, 0);
+                }
+                if b as HWND == u.search {
+                    SetTimer(w, 85, 100, None);
+                }
+                redraw(w);
+            }
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
+            let dc = a as HDC;
+            let search = b as HWND == u.search;
+            let col = if search { 0xebebeb } else { WHITE };
+            let fg = INK;
+            SetTextColor(dc, rgb(fg));
+            SetBkColor(dc, rgb(col));
+            SetDCBrushColor(dc, rgb(col));
+            return Some(GetStockObject(DC_BRUSH) as _);
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = point(w, b, false);
+            let h = u.hit(x, y);
+            if h.is_some() {
+                SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+            }
+            if u.hover != h {
+                u.hover = h;
+                redraw(w)
+            }
+        }
+        WM_MOUSEWHEEL => {
+            let (x, _) = point(w, b, true);
+            let diff = (a >> 16) as i16 as i32;
+            if !u.picker.rows.is_empty() {
+                u.picker.step(-diff.signum());
+                return Some(0);
+            }
+            if x < u.left {
+                u.side = (u.side - diff * 2 / 3).clamp(0, u.max_side)
+            } else if u.editing == 0 {
+                u.scroll = (u.scroll - diff).clamp(0, u.max);
+                if u.more && u.scroll + 300 >= u.max {
+                    u.load(true)
+                }
+            }
+            redraw(w)
+        }
+        WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONUP => {
+            if msg == WM_LBUTTONUP && std::mem::take(&mut u.skip_release) {
+                return Some(0);
+            }
+            if msg == WM_LBUTTONDBLCLK {
+                u.skip_release = true;
+            }
+            let (x, y) = point(w, b, false);
+            if u.zoom.take().is_some() {
+                u.focus_editor();
+            } else if let Some(act) = u.hit(x, y) {
+                if msg == WM_LBUTTONDBLCLK && !matches!(act, Act::Edit(_)) {
+                    return Some(0);
+                }
+                if act == Act::Menu(0) {
+                    match u.menu(&[
+                        if u.pinned.contains(&u.view) {
+                            "取消置顶"
+                        } else {
+                            "置顶标签"
+                        },
+                        "多选笔记",
+                    ]) {
+                        1 => u.act(Act::PinTag(u.view.clone()), false, false),
+                        2 => u.sel = Some(BTreeSet::new()),
+                        _ => {}
+                    }
+                } else {
+                    u.act(act, msg == WM_RBUTTONUP, msg == WM_LBUTTONDBLCLK)
+                }
+            }
+            redraw(w);
+        }
+        WM_SETFOCUS => {
+            if IsWindowVisible(u.editor) != 0 {
+                SetFocus(u.editor);
+            }
+        }
+        WM_CLOSE => {
+            if u.remember() {
+                DestroyWindow(w);
+            }
+        }
+        WM_TIMER => {
+            if a == 86 {
+                KillTimer(w, 86);
+                if u.view == "@daily" && u.editing == 0 && !u.searching && u.sel.is_none() {
+                    u.scroll = 0;
+                    u.refresh();
+                    redraw(w);
+                }
+            }
+            if a == 85 {
+                u.search_now();
+            }
+            if a == 81 {
+                KillTimer(w, 81);
+                u.remember();
+            }
+            if a == 84 {
+                KillTimer(w, 84);
+                u.index();
+                redraw(w);
+            }
+            if a == 83 && u.benchmark {
+                u.exercise += 1;
+                match u.exercise {
+                    1 => u.act(Act::Go("@all".into()), false, false),
+                    2 => {
+                        set(u.editor, "#coll");
+                        u.suggest();
+                    }
+                    3 => {
+                        let visible =
+                            !u.picker.rows.is_empty() && IsWindowVisible(u.picker.hwnd) != 0;
+                        u.accept_tag();
+                        let _ = std::fs::write(
+                            "tag",
+                            format!("{visible} {}", read(u.editor) == "#collection "),
+                        );
+                        set(u.editor, "");
+                    }
+                    4..=12 => u.scroll = (u.scroll + 240).min(u.max),
+                    13 => {
+                        let t = Instant::now();
+                        set(u.search, "散步 今天");
+                        u.scroll = 0;
+                        u.refresh();
+                        let _ = std::fs::write(
+                            "query",
+                            format!("{} {}", t.elapsed().as_micros(), u.total),
+                        );
+                    }
+                    14 => u.act(Act::Go("collection".into()), false, false),
+                    15 => u.act(Act::Zoom("1".into()), false, false),
+                    16 => {
+                        u.zoom = None;
+                        u.act(Act::Go("@all".into()), false, false);
+                    }
+                    17 => {
+                        set(u.editor, "#练习/模拟\n\n**界面测试**");
+                        let mut msg: MSG = std::mem::zeroed();
+                        msg.wParam = VK_RETURN as _;
+                        key(u, &msg);
+                    }
+                    18 => {
+                        u.act(Act::Edit(u.notes[0].id), false, true);
+                    }
+                    19 => {
+                        set(u.editor, "#练习/模拟\n\n更新内容");
+                        u.save();
+                    }
+                    20 => {
+                        let _ = std::fs::write("exercised", "done");
+                        KillTimer(w, 83);
+                    }
+                    _ => {}
+                }
+                redraw(w);
+            }
+            if a == 82 && u.benchmark {
+                PostMessageW(w, WM_CLOSE, 0, 0);
+            }
+        }
+        _ => return None,
+    }
+    Some(0)
+}
+unsafe extern "system" fn wnd(w: HWND, msg: u32, a: usize, b: isize) -> isize {
+    match msg {
+        WM_GETMINMAXINFO => {
+            let p = &mut *(b as *mut MINMAXINFO);
+            let d = GetDpiForWindow(w) as i32;
+            p.ptMinTrackSize = POINT {
+                x: px(800, d),
+                y: px(550, d),
+            };
+            return 0;
+        }
+        WM_ERASEBKGND => return 1,
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            return 0;
+        }
+        _ => {}
+    }
+    if msg == WM_APP + 1 {
+        UpdateWindow(w);
+    }
+    let handled = UI.with(|cell| {
+        let mut state = cell.try_borrow_mut().ok()?;
+        dispatch(state.as_mut()?, msg, a, b)
+    });
+    handled.unwrap_or_else(|| DefWindowProcW(w, msg, a, b))
+}
+unsafe fn key(u: &mut App, msg: &MSG) -> bool {
+    let ctrl = GetKeyState(VK_CONTROL as _) < 0;
+    let k = msg.wParam as u16;
+    let e = GetFocus();
+    let shift = GetKeyState(VK_SHIFT as _) < 0;
+    if input::composing(e) || k == VK_PROCESSKEY {
+        return false;
+    }
+    if !u.picker.rows.is_empty() {
+        match k {
+            VK_ESCAPE => {
+                u.picker.hide();
+                return true;
+            }
+            VK_UP | VK_DOWN => {
+                u.picker.step(if k == VK_DOWN { 1 } else { -1 });
+                return true;
+            }
+            VK_RETURN | VK_TAB if !shift && !ctrl => {
+                u.accept_tag();
+                return true;
+            }
+            _ => u.picker.hide(),
+        }
+    }
+    if e == u.editor && ctrl && matches!(k, VK_Z | VK_Y) {
+        SendMessageW(
+            e,
+            if k == VK_Y {
+                windows::Win32::UI::Controls::RichEdit::EM_REDO
+            } else {
+                windows_sys::Win32::UI::Controls::EM_UNDO
+            },
+            0,
+            0,
+        );
+        SetTimer(u.win, 81, 400, None);
+    } else if e == u.editor && ctrl && input::format_key(e, k, shift) {
+        SetTimer(u.win, 81, 400, None);
+    } else if ctrl && k == VK_N {
+        let v = if u.view.starts_with('@') {
+            "@all".into()
+        } else {
+            u.view.clone()
+        };
+        u.act(Act::Go(v), false, false);
+    } else if k == VK_RETURN && e == u.search {
+        u.search_now();
+    } else if k == VK_RETURN && e == u.editor {
+        if shift {
+            SendMessageW(e, EM_REPLACESEL, 1, wide("\r").as_ptr() as _);
+            SetTimer(u.win, 81, 400, None);
+            PostMessageW(u.win, WM_APP + 2, 0, 0);
+            redraw(u.win);
+            return true;
+        }
+        if msg.lParam & (1 << 30) == 0 {
+            u.save();
+        }
+    } else if k == VK_ESCAPE {
+        if u.zoom.take().is_some() {
+            u.focus_editor();
+        } else if u.sel.is_some() {
+            u.sel = None
+        } else if e == u.search {
+            u.act(Act::Clear, false, false);
+        } else if u.editing > 0 {
+            if u.remember() {
+                u.reset()
+            }
+        } else if u.searching {
+            u.act(Act::Clear, false, false);
+        } else {
+            return false;
+        }
+    } else if !ctrl {
+        return false;
+    } else if k == VK_K {
+        SetFocus(u.search);
+        SendMessageW(u.search, EM_SETSEL, 0, -1);
+    } else if k == VK_A && (e == u.editor || e == u.search) {
+        SendMessageW(e, EM_SETSEL, 0, -1);
+    } else if k == VK_V && e == u.editor {
+        if let Some(pic) = bitmap(u.win) {
+            let Some(num) = ok(pic.png().and_then(|bytes| u.lib.db.store_image(&bytes))) else {
+                return true;
+            };
+            let id = num.to_string();
+            SetTimer(u.win, 81, 350, None);
+            SendMessageW(
+                e,
+                EM_REPLACESEL,
+                1,
+                wide(&format!("\r\n![图片](slip:{id})\r\n")).as_ptr() as _,
+            );
+        } else {
+            SendMessageW(
+                e,
+                windows::Win32::UI::Controls::RichEdit::EM_PASTESPECIAL,
+                CF_UNICODETEXT as _,
+                0,
+            );
+            SetTimer(u.win, 81, 400, None);
+        }
+    } else {
+        return false;
+    }
+    if e == u.editor {
+        rich::style(e);
+    }
+    redraw(u.win);
+    true
+}
+const APP_ID: &str = "Slip.Desktop.Win32";
+unsafe fn identity(w: HWND) -> windows::core::Result<()> {
+    use windows::{
+        core::{GUID, PROPVARIANT},
+        Win32::UI::Shell::PropertiesSystem::*,
+    };
+    let props: IPropertyStore = SHGetPropertyStoreForWindow(windows::Win32::Foundation::HWND(w))?;
+    let key = PROPERTYKEY {
+        fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+        pid: 5,
+    };
+    use windows::Win32::System::{
+        Com::StructuredStorage::{PropVariantChangeType, PROPVAR_CHANGE_FLAGS},
+        Variant::VT_LPWSTR,
+    };
+    let mut id = PROPVARIANT::default();
+    PropVariantChangeType(
+        &mut id,
+        &PROPVARIANT::from(APP_ID),
+        PROPVAR_CHANGE_FLAGS(0),
+        VT_LPWSTR,
+    )?;
+    props.SetValue(&key, &id)?;
+    if props.GetValue(&key)?.to_string() != APP_ID {
+        return Err(windows::core::Error::from_win32());
+    }
+    Ok(())
+}
+fn main() {
+    unsafe {
+        let start = Instant::now();
+        let _ = windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+        );
+        let process_id_ok = SetCurrentProcessExplicitAppUserModelID(wide(APP_ID).as_ptr()) >= 0;
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let m = GetModuleHandleW(null());
+        let name = wide("SlipDesktopUI");
+        let wc = WNDCLASSW {
+            style: CS_DBLCLKS,
+            hInstance: m,
+            lpfnWndProc: Some(wnd),
+            hIcon: LoadIconW(m, 1 as _),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            lpszClassName: name.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        assert!(RegisterClassW(&wc) != 0);
+        let dpi = GetDpiForSystem() as i32;
+        let k = |v| px(v, dpi);
+        let mut area: RECT = std::mem::zeroed();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut area as *mut _ as _, 0);
+        let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: k(1180),
+            bottom: k(780),
+        };
+        AdjustWindowRectExForDpi(&mut r, style, 0, 0, dpi as _);
+        let ww = (r.right - r.left).min(area.right - area.left);
+        let hh = (r.bottom - r.top).min(area.bottom - area.top);
+        let w = CreateWindowExW(
+            0,
+            name.as_ptr(),
+            wide("轻笺 · Slip").as_ptr(),
+            style,
+            (area.left + area.right - ww) / 2,
+            (area.top + area.bottom - hh) / 2,
+            ww,
+            hh,
+            null_mut(),
+            null_mut(),
+            m,
+            null(),
+        );
+        assert!(!w.is_null());
+        let window_id_ok = identity(w).is_ok();
+        SendMessageW(
+            w,
+            WM_SETICON,
+            ICON_SMALL as _,
+            LoadImageW(m, 1 as _, IMAGE_ICON, k(16), k(16), LR_SHARED) as _,
+        );
+        let config = match run_config() {
+            Ok(c) => c,
+            Err(e) => {
+                alert(e);
+                return;
+            }
+        };
+        let lib = match Library::open(&config.dir) {
+            Ok(l) => l,
+            Err(e) => {
+                alert(e);
+                return;
+            }
+        };
+        if config.measure {
+            SetWindowTextW(w, wide("轻笺 · Slip 性能测试").as_ptr());
+        }
+        let mut app = App::init(w, lib);
+        app.benchmark = config.measure;
+        let editor = app.editor;
+        UI.with(|cell| *cell.borrow_mut() = Some(app));
+        ShowWindow(w, SW_SHOWNORMAL);
+        UpdateWindow(w);
+        SetFocus(editor);
+        SetTimer(w, 84, 1, None);
+        if config.measure {
+            probe(w, editor, start);
+            let _ = std::fs::write(
+                "identity",
+                format!("{} {} {}", process_id_ok, window_id_ok, !wc.hIcon.is_null()),
+            );
+        }
+        let mut msg = std::mem::zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_LBUTTONDOWN && msg.hwnd != w {
+                UI.with(|cell| {
+                    if let Some(u) = cell.borrow_mut().as_mut() {
+                        if msg.hwnd != u.picker.hwnd {
+                            u.picker.hide();
+                        }
+                    }
+                });
+            }
+            if msg.message == WM_MOUSEWHEEL && msg.hwnd != w && GetAncestor(msg.hwnd, GA_ROOT) == w
+            {
+                SendMessageW(w, WM_MOUSEWHEEL, msg.wParam, msg.lParam);
+                continue;
+            }
+            if msg.message == WM_KEYDOWN
+                && GetAncestor(msg.hwnd, GA_ROOT) == w
+                && UI.with(|cell| key(cell.borrow_mut().as_mut().unwrap(), &msg))
+            {
+                continue;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        UI.with(|cell| {
+            cell.borrow_mut().take();
+        });
+    }
+}

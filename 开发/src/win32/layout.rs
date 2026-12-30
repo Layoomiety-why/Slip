@@ -1,0 +1,786 @@
+use super::*;
+fn action_top(y: i32, ht: i32) -> i32 {
+    y + 19 + ht + 5
+}
+fn icon(c: &Canvas, x: i32, y: i32, i: i32, color: u32) {
+    unsafe {
+        match i {
+            0 => {
+                for a in [0, 9] {
+                    for b in [0, 9] {
+                        c.rect(x + a, y + b, 7, 7, 2, color)
+                    }
+                }
+            }
+            1 => {
+                c.poly(
+                    x,
+                    y,
+                    &[
+                        (7, 1),
+                        (10, 7),
+                        (16, 9),
+                        (10, 11),
+                        (7, 17),
+                        (5, 11),
+                        (0, 9),
+                        (5, 7),
+                    ],
+                    color,
+                    true,
+                );
+                c.poly(
+                    x,
+                    y,
+                    &[
+                        (14, 0),
+                        (15, 2),
+                        (18, 3),
+                        (15, 4),
+                        (14, 7),
+                        (13, 4),
+                        (10, 3),
+                        (13, 2),
+                    ],
+                    color,
+                    true,
+                );
+            }
+            2 => {
+                c.rect(x + 1, y, 6, 9, 3, color);
+                c.rect(x + 3, y + 10, 5, 3, 2, color);
+                c.rect(x + 10, y + 4, 6, 9, 3, color);
+                c.rect(x + 10, y + 14, 5, 3, 2, color);
+            }
+            3 => {
+                c.poly(
+                    x,
+                    y,
+                    &[(3, 4), (4, 15), (13, 15), (14, 4), (3, 4)],
+                    color,
+                    false,
+                );
+                c.poly(x, y, &[(1, 3), (16, 3)], color, false);
+                c.rect(x + 6, y, 5, 2, 1, color);
+            }
+            4 => {
+                c.poly(
+                    x,
+                    y,
+                    &[
+                        (1, 15),
+                        (1, 7),
+                        (8, 1),
+                        (15, 7),
+                        (15, 15),
+                        (10, 15),
+                        (10, 9),
+                        (6, 9),
+                        (6, 15),
+                        (1, 15),
+                    ],
+                    color,
+                    false,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+unsafe fn locate(e: HWND, c: &Canvas, x: i32, y: i32, w: i32, h: i32, show: bool) {
+    if !show {
+        if IsWindowVisible(e) != 0 {
+            ShowWindow(e, SW_HIDE);
+        }
+        return;
+    }
+    let mut old: RECT = std::mem::zeroed();
+    GetWindowRect(e, &mut old);
+    let mut pt = POINT {
+        x: old.left,
+        y: old.top,
+    };
+    ScreenToClient(GetParent(e), &mut pt);
+    if (pt.x, pt.y, old.right - old.left, old.bottom - old.top) != (c.k(x), c.k(y), c.k(w), c.k(h))
+    {
+        SetWindowPos(
+            e,
+            null_mut(),
+            c.k(x),
+            c.k(y),
+            c.k(w),
+            c.k(h),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+    if IsWindowVisible(e) == 0 {
+        ShowWindow(e, SW_SHOWNOACTIVATE);
+    }
+}
+impl App {
+    unsafe fn sidebar(&mut self, c: &Canvas, w: i32, h: i32) {
+        let l = (w * 194 / 10000).clamp(18, 32);
+        let r = self.left - 20;
+        let mut y = -self.side;
+        c.text(l, y + 30, "轻笺", 2, 0x171717);
+        for i in 0..3 {
+            c.rect(r - 17 + i * 6, y + 28, 3, 3, 2, GRAY);
+        }
+        self.hits.push(Hit(r - 30, y + 14, 39, 31, Act::Library));
+        c.rect(l + 41, y + 22, 29, 16, 3, 0xa2a2a2);
+        c.text(l + 46, y + 30, "Slip", 4, WHITE);
+        for (i, (n, cap)) in [
+            (self.count as i64, "笔记"),
+            (self.tags.len() as i64, "标签"),
+            (self.days, "天"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let x = match i {
+                0 => l,
+                1 => (l + r - 25) / 2,
+                _ => r - c.width(&n.to_string(), 3),
+            };
+            c.text(x, y + 73, &n.to_string(), 3, GRAY);
+            c.text(x, y + 103, cap, 1, GRAY);
+        }
+        y += 127;
+        let gap = (w * 61 / 10000).clamp(5, 10);
+        let sz = (r - l - gap * 11) / 12;
+        let today = Local::now().date_naive();
+        let mut prev = 0;
+        for i in 0..84 {
+            let d = today - Days::new((83 - i) as _);
+            let ds = d.to_string();
+            let count = self.daycounts.get(&ds).copied().unwrap_or(0);
+            let x = l + (r - l - sz) * (i / 7) / 11;
+            let top = y + (sz + gap) * (i % 7);
+            let a = Act::Go(format!("@{ds}"));
+            let border =
+                i == 83 || self.view == format!("@{ds}") || self.hover.as_ref() == Some(&a);
+            let b = border as i32;
+            if border {
+                c.rect(x, top, sz, sz, 3, 0xaaaaaa)
+            }
+            c.rect(
+                x + b,
+                top + b,
+                sz - b * 2,
+                sz - b * 2,
+                3,
+                [0xeeeeee, 0xc1e8d3, 0x8ddab3, 0x3ecc88][count.min(3)],
+            );
+            self.hits.push(Hit(x, top, sz, sz, a));
+            if i % 7 == 0 && prev != d.month() {
+                prev = d.month();
+                c.text(
+                    x,
+                    y + 7 * (sz + gap) + 5,
+                    [
+                        "",
+                        "一月",
+                        "二月",
+                        "三月",
+                        "四月",
+                        "五月",
+                        "六月",
+                        "七月",
+                        "八月",
+                        "九月",
+                        "十月",
+                        "十一月",
+                        "十二月",
+                    ][prev as usize],
+                    1,
+                    GRAY,
+                );
+            }
+        }
+        y += 7 * (sz + gap) + 29;
+        let nav = |this: &mut Self, at: i32, k: &str, name: &str, idx: i32| {
+            let a = Act::Go(k.into());
+            let selected = this.view == k;
+            let color = if selected { WHITE } else { 0x202020 };
+            if selected || this.hover.as_ref() == Some(&a) {
+                c.rect(
+                    l - 7,
+                    at,
+                    r - l + 15,
+                    31,
+                    9,
+                    if selected { GREEN } else { 0xeeeeee },
+                )
+            }
+            icon(c, l, at + 7, idx, color);
+            c.text(l + 28, at + 15, name, 0, color);
+            this.hits.push(Hit(l - 7, at, r - l + 15, 31, a));
+        };
+        for (i, (v, n)) in [
+            ("@all", "全部笔记"),
+            ("@daily", "每日回顾"),
+            ("@rand", "随机漫步"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            nav(self, y, v, n, i as _);
+            y += 32;
+        }
+        y += 29;
+        c.text(l, y, "置顶标签", 1, GRAY);
+        y += 14;
+        for pin in [true, false] {
+            if !pin {
+                y += 33;
+                c.text(l, y, "全部标签", 1, GRAY);
+                y += 17;
+            }
+            for (t, count) in &self.tags {
+                if pin && !self.pinned.contains(t)
+                    || !pin && self.fold.iter().any(|p| t.starts_with(&format!("{p}/")))
+                {
+                    continue;
+                }
+                let depth = if pin {
+                    0
+                } else {
+                    t.matches('/').count().min(5) as i32
+                };
+                let x = l + depth * 24;
+                let name = if pin {
+                    t
+                } else {
+                    t.rsplit('/').next().unwrap()
+                };
+                let act = Act::Go(t.clone());
+                let on = self.view == *t;
+                let hot = self.hover.as_ref() == Some(&act);
+                if y + 32 > 0 && y < h {
+                    if depth > 0 {
+                        c.rect(l + 7, y, 1, 32, 0, 0xe9e9e9)
+                    }
+                    if hot || on {
+                        c.rect(
+                            x - 5,
+                            y,
+                            r - x + 13,
+                            31,
+                            9,
+                            if on { GREEN } else { 0xeeeeee },
+                        );
+                    }
+                    let col = if on { WHITE } else { 0x222222 };
+                    c.text(x + 2, y + 15, "#", 8, col);
+                    let save = SaveDC(c.dc);
+                    IntersectClipRect(c.dc, 0, 0, c.k(r - 25), c.k(h));
+                    c.text(x + 28, y + 15, name, 0, col);
+                    RestoreDC(c.dc, save);
+                    if hot || on {
+                        let num = count.to_string();
+                        c.text(r - c.width(&num, 1) - 5, y + 15, &num, 1, col)
+                    }
+                    self.hits.push(Hit(x - 4, y, r - x + 12, 31, act));
+                    if !pin && self.tags.keys().any(|a| a.starts_with(&format!("{t}/"))) {
+                        let open = !self.fold.contains(t);
+                        let act = Act::Fold(t.clone());
+                        if !open || hot || self.hover.as_ref() == Some(&act) {
+                            c.poly(
+                                x - 13,
+                                y + 12,
+                                if open {
+                                    &[(0, 1), (4, 5), (8, 1)]
+                                } else {
+                                    &[(1, 0), (5, 4), (1, 8)]
+                                },
+                                GRAY,
+                                false,
+                            )
+                        }
+                        self.hits.push(Hit(x - 18, y, 18, 31, act));
+                    }
+                }
+                y += 32;
+            }
+        }
+        y += 18;
+        nav(self, y, "@trash", "回收站", 3);
+        self.max_side = (y + 65 + self.side - h).max(0);
+    }
+    unsafe fn header(&mut self, c: &Canvas, right: i32) {
+        let x = self.left;
+        let box_x = right - 255;
+        icon(c, x + 1, 22, 4, INK);
+        self.hits.push(Hit(x, 12, 24, 36, Act::Go("@all".into())));
+        let name = if self.searching && self.view == "@all" {
+            "搜索".to_string()
+        } else {
+            match self.current_view() {
+                notes::View::Tag(t) => t,
+                view => view.title(),
+            }
+        };
+        let mut t = String::new();
+        let mut dx = x + 24;
+        let old = SaveDC(c.dc);
+        IntersectClipRect(c.dc, 0, 0, c.k(box_x - 6), c.k(60));
+        for s in name.split('/') {
+            c.text(dx, 30, "/", 0, 0xc7c7c7);
+            dx += 14;
+            c.text(dx, 30, s, 0, INK);
+            let sw = c.width(s, 0);
+            if !t.is_empty() {
+                t.push('/')
+            }
+            t.push_str(s);
+            if !self.view.starts_with('@') {
+                self.hits.push(Hit(dx, 10, sw, 36, Act::Go(t.clone())));
+            }
+            dx += sw + 10;
+        }
+        if self.view == "@rand" {
+            c.text(dx, 30, "换一批", 1, BLUE);
+            self.hits
+                .push(Hit(dx, 10, 60, 36, Act::Go(self.view.clone())))
+        }
+        if !self.view.starts_with('@') {
+            c.poly(dx, 28, &[(0, 0), (4, 4), (8, 0)], GRAY, false);
+            self.hits.push(Hit(dx - 3, 18, 20, 23, Act::Menu(0)));
+        }
+        RestoreDC(c.dc, old);
+        c.rect(box_x, 12, 255, 36, 13, 0xebebeb);
+        c.rect(box_x + 12, 23, 14, 14, 8, GRAY);
+        c.rect(box_x + 14, 25, 10, 10, 6, 0xebebeb);
+        c.poly(box_x + 23, 34, &[(0, 0), (5, 5)], GRAY, false);
+        if self.searching {
+            c.text(right - 29, 30, "×", 6, GRAY);
+            self.hits.push(Hit(right - 36, 13, 28, 34, Act::Clear));
+            c.text(x, 73, &format!("笔记（{}）", self.total), 0, GRAY);
+            c.text(right - 44, 73, "筛选", 1, GRAY);
+            self.hits.push(Hit(right - 57, 56, 56, 32, Act::Filter));
+        }
+        locate(
+            self.search,
+            c,
+            box_x + 34,
+            20,
+            if self.searching { 179 } else { 206 },
+            21,
+            self.zoom.is_none(),
+        );
+    }
+    unsafe fn compose(&mut self, c: &Canvas, x: i32, y: i32, w: i32, h: i32) -> i32 {
+        let s = read(self.editor);
+        let ht = rich::height(self.editor, h, &s);
+        // Keep the native child entirely above the owner-drawn action row.
+        let mut top = action_top(y, ht);
+        let mut dx = x + 16;
+        let mut photo = false;
+        for tail in s.split("](slip:").skip(1) {
+            if let Some((id, _)) = tail.split_once(')') {
+                if self.ensure_pic(id) {
+                    photo = true;
+                }
+            }
+        }
+        let eh = ht + 60 + if photo { 62 } else { 0 };
+        c.rect(x, y, w, eh, 12, 0xe2e2e2);
+        c.rect(x + 1, y + 1, w - 2, eh - 2, 11, WHITE);
+        locate(
+            self.editor,
+            c,
+            x + 17,
+            y + 19,
+            w - 35,
+            ht,
+            self.zoom.is_none(),
+        );
+        if photo {
+            for tail in s.split("](slip:").skip(1) {
+                if let Some((id, _)) = tail.split_once(')') {
+                    if self.pics.contains_key(id) && dx < x + w - 90 {
+                        c.img(dx, top, 76, 50, self.pics.get(id));
+                        self.hits.push(Hit(dx, top, 76, 50, Act::Zoom(id.into())));
+                        c.rect(dx + 57, top, 19, 19, 9, INK);
+                        c.text(dx + 61, top + 9, "×", 1, WHITE);
+                        self.hits
+                            .push(Hit(dx + 57, top, 19, 19, Act::Remove(id.into())));
+                        dx += 84;
+                    }
+                }
+            }
+            top += 62;
+        }
+        if self.editing > 0 {
+            c.text(x + w - 102, top + 13, "取消", 1, GRAY);
+            self.hits.push(Hit(x + w - 108, top, 44, 27, Act::Cancel));
+        }
+        let ax = x + w - 55;
+        c.rect(
+            ax,
+            top - 1,
+            44,
+            27,
+            6,
+            if self.hover == Some(Act::Save) {
+                0x20ba70
+            } else {
+                GREEN
+            },
+        );
+        c.poly(
+            ax + 15,
+            top + 5,
+            &[(0, 0), (15, 7), (0, 14), (0, 8), (10, 7), (0, 6)],
+            WHITE,
+            true,
+        );
+        self.hits.push(Hit(ax, top - 1, 44, 27, Act::Save));
+        eh + 10
+    }
+
+    fn photo_size(&self, id: &str, w: i32, h: i32) -> (i32, i32) {
+        let (a, b) = self.pics.get(id).map_or((780, 330), |p| (p.w, p.h));
+        let z = (w as f64 / a as f64)
+            .min(h as f64 / b as f64)
+            .min(if self.zoom.is_some() { 5. } else { 1. });
+        ((a as f64 * z) as _, (b as f64 * z) as _)
+    }
+    unsafe fn body(
+        &mut self,
+        c: &Canvas,
+        idx: usize,
+        x: i32,
+        start: i32,
+        w: i32,
+        draw: bool,
+    ) -> i32 {
+        let mut dx = 0;
+        let mut y = start;
+        let mut height = 24;
+        for piece in &self.notes[idx].parts.clone() {
+            match piece {
+                Piece::Break => {
+                    if dx > 0 {
+                        dx = 0;
+                        y += height + 9;
+                        height = 24;
+                    }
+                }
+                Piece::Tag(t) => {
+                    let s = format!("#{t}");
+                    let size = c.width(&s, 1) + 12;
+                    if dx + size > w && dx > 0 {
+                        dx = 0;
+                        y += height;
+                        height = 24;
+                    }
+                    if draw {
+                        c.rect(x + dx, y + 3, size, 18, 8, 0xedf2ff);
+                        highlight(c, x + dx + 6, y, &s, 1, &self.words);
+                        c.text(x + dx + 6, y + 12, &s, 1, BLUE);
+                        self.hits.push(Hit(x + dx, y, size, 24, Act::Go(t.clone())));
+                    }
+                    dx += size;
+                }
+                Piece::Img(id) => {
+                    if dx > 0 {
+                        y += height;
+                        dx = 0
+                    }
+                    if draw {
+                        self.ensure_pic(id);
+                    }
+                    let (iw, ih) = self.photo_size(id, w, 240);
+                    if draw && !self.pics.contains_key(id) {
+                        c.text(x, y + 14, "图片无法读取", 1, GRAY);
+                    }
+                    if draw && self.pics.contains_key(id) {
+                        c.img(x, y, iw, ih, self.pics.get(id));
+                        self.hits.push(Hit(x, y, iw, ih, Act::Zoom(id.clone())))
+                    }
+                    y += ih + 9;
+                }
+                Piece::Text(s, style) => {
+                    let font = [0, 5, 6, 7, 0, 10, 11, 12, 13][*style as usize];
+                    let mut rest = s.as_str();
+                    while !rest.is_empty() {
+                        let mut fit = 0;
+                        let mut sz = SIZE { cx: 0, cy: 0 };
+                        let buf = wide(rest);
+                        SelectObject(c.dc, c.f[font]);
+                        GetTextExtentExPointW(
+                            c.dc,
+                            buf.as_ptr(),
+                            (buf.len() - 1) as _,
+                            c.k((w - dx).max(0)),
+                            &mut fit,
+                            null_mut(),
+                            &mut sz,
+                        );
+                        let mut len = 0;
+                        let mut chars = 0;
+                        for ch in rest.chars() {
+                            chars += ch.len_utf16();
+                            if chars > fit as usize {
+                                break;
+                            }
+                            len += ch.len_utf8()
+                        }
+                        if len == 0 && dx > 0 {
+                            dx = 0;
+                            y += height;
+                            continue;
+                        }
+                        if len == 0 {
+                            len = rest.chars().next().unwrap().len_utf8()
+                        }
+                        let run = &rest[..len];
+                        let width = c.width(run, font);
+                        if draw {
+                            if *style == 3 {
+                                c.rect(x + dx, y + 1, width, 22, 3, 0xf4f4f4)
+                            }
+                            highlight(c, x + dx, y, run, font, &self.words);
+                            c.text(
+                                x + dx,
+                                y + 12,
+                                run,
+                                font,
+                                if *style == 4 { BLUE } else { INK },
+                            );
+                        }
+                        dx += width;
+                        rest = &rest[len..];
+                        if !rest.is_empty() {
+                            dx = 0;
+                            y += height
+                        }
+                    }
+                }
+            }
+        }
+        y - start + if dx > 0 { height } else { -9 }
+    }
+    pub unsafe fn draw(&mut self, c: &Canvas, w: i32, h: i32) {
+        self.hits.clear();
+        c.rect(0, 0, w, h, 0, BG);
+        self.left = (w * 24 / 100).clamp(234, 380);
+        self.sidebar(c, w, h);
+        let x = self.left;
+        let right = w - (w * 105 / 10000).max(15);
+        let cw = right - x;
+        if self.layout_width != cw {
+            self.heights.clear();
+            self.layout_width = cw;
+        }
+        self.header(c, right);
+        let mut start = if self.searching { 96 } else { 60 };
+        let mut visible = false;
+        if !self.searching
+            && self.editing != 0
+            && (!self.view.starts_with('@') || self.view == "@all")
+        {
+            c.rect(x, 60, cw, 99, 12, 0xe5e5e5);
+            c.rect(x + 1, 61, cw - 2, 97, 11, WHITE);
+            let draft = self
+                .lib
+                .db
+                .draft(&format!("new:{}", self.current_view().tag()))
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| self.prefix());
+            let first = draft.lines().next().unwrap_or("现在的想法是…");
+            c.text(
+                x + 17,
+                90,
+                first,
+                0,
+                if first.starts_with('#') { BLUE } else { GRAY },
+            );
+            self.hits
+                .push(Hit(x, 60, cw, 99, Act::Go(self.view.clone())));
+            start += 109;
+        }
+        if let Some(ids) = &self.sel {
+            c.text(x + 5, start + 14, &format!("已选 {} 条", ids.len()), 0, INK);
+            for (i, (lab, a)) in [
+                ("全选", Act::Batch),
+                ("合并复制", Act::Copy),
+                ("导出", Act::Export),
+                ("完成", Act::Done),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let xx = x + 104 + i as i32 * 85;
+                c.text(xx, start + 14, lab, 0, BLUE);
+                self.hits.push(Hit(xx, start, 80, 28, a));
+            }
+            start += 36;
+        } else if !self.searching
+            && self.editing == 0
+            && (!self.view.starts_with('@') || self.view == "@all")
+        {
+            start += self.compose(c, x, start, cw, h);
+            visible = true;
+        }
+        if self.list.is_empty() {
+            c.text(
+                x + cw / 2 - 85,
+                start + 65,
+                if !self.searching && self.count == 0 && self.view == "@all" {
+                    "写下第一条笔记，Enter 保存 · Shift + Enter 换行"
+                } else if !self.searching && matches!(self.view.as_str(), "@daily" | "@rand") {
+                    "暂无可回顾的旧笔记，明天再来看看"
+                } else {
+                    "没有符合条件的笔记"
+                },
+                0,
+                GRAY,
+            );
+        }
+        let state = SaveDC(c.dc);
+        IntersectClipRect(c.dc, c.k(x), c.k(start), c.k(right), c.k(h));
+        let mut y = start - self.scroll;
+        let hit_start = self.hits.len();
+        for pos in 0..self.list.len() {
+            let idx = self.list[pos];
+            let id = self.notes[idx].id;
+            if self.editing == id {
+                let top = y.clamp(
+                    start,
+                    (h - rich::height(self.editor, h, &read(self.editor)) - 129).max(start),
+                );
+                if top != y {
+                    self.scroll = (self.scroll + y - top).max(0);
+                    self.layout_dirty = true;
+                    y = top;
+                }
+                y += self.compose(c, x, y, cw, h);
+                visible = true;
+                continue;
+            }
+            // Exact heights for visited cards. Estimate the unseen tail without rendering it.
+            let total = if let Some(v) = self.heights.get(&id) {
+                *v
+            } else if y >= h + 160 {
+                119
+            } else {
+                if self.notes[idx].has_img() {
+                    for piece in self.notes[idx].parts.clone() {
+                        if let Piece::Img(id) = piece {
+                            self.ensure_pic(&id);
+                        }
+                    }
+                }
+                let value = self.body(c, idx, x + 16, y + 46, cw - 32, false) + 62;
+                self.heights.insert(id, value);
+                value
+            };
+            if y + total > start && y < h {
+                let n = &self.notes[idx];
+                let checked = self.sel.as_ref().is_some_and(|ids| ids.contains(&id));
+                c.rect(x, y, cw, total, 12, if checked { GREEN } else { WHITE });
+                if checked {
+                    c.rect(x + 1, y + 1, cw - 2, total - 2, 11, WHITE)
+                }
+                let act = if self.sel.is_some() {
+                    Act::Select(id)
+                } else {
+                    Act::Edit(id)
+                };
+                self.hits.push(Hit(x, y, cw, total, act));
+                let mut tx = x + 16;
+                if self.sel.is_some() {
+                    c.rect(
+                        tx,
+                        y + 18,
+                        15,
+                        15,
+                        4,
+                        if checked { GREEN } else { 0xeeeeee },
+                    );
+                    tx += 24;
+                }
+                c.text(
+                    tx,
+                    y + 26,
+                    &format!(
+                        "{} {}{}",
+                        n.date,
+                        n.time,
+                        if n.pinned { "    置顶" } else { "" }
+                    ),
+                    9,
+                    GRAY,
+                );
+                if n.trash {
+                    c.text(right - 47, y + 26, "恢复", 1, BLUE);
+                    self.hits
+                        .push(Hit(right - 55, y + 10, 50, 32, Act::Restore(id)));
+                } else if self.sel.is_none() {
+                    for i in 0..3 {
+                        c.rect(right - 30 + i * 5, y + 24, 3, 3, 2, GRAY)
+                    }
+                    self.hits
+                        .push(Hit(right - 44, y + 9, 40, 32, Act::Menu(id)));
+                }
+                self.body(c, idx, x + 16, y + 46, cw - 32, true);
+            }
+            y += total + 10;
+        }
+        if self.searching && !self.more && !self.list.is_empty() {
+            c.text(x + cw / 2 - 45, y + 19, "已全部加载笔记", 1, GRAY);
+        }
+        RestoreDC(c.dc, state);
+        for hit in &mut self.hits[hit_start..] {
+            if hit.1 < start {
+                hit.3 -= start - hit.1;
+                hit.1 = start;
+            }
+        }
+        if !visible {
+            locate(self.editor, c, 0, 0, 0, 0, false)
+        }
+        self.max = (y + self.scroll + 30 - h).max(if self.editing == 0 { 0 } else { self.scroll });
+        if self.scroll > self.max || self.side > self.max_side {
+            self.scroll = self.scroll.min(self.max);
+            self.side = self.side.min(self.max_side);
+            self.layout_dirty = true;
+        }
+        if self.max > 0 && h > start {
+            let a = h - start;
+            let bar = ((a * a) / (self.max + a)).max(24);
+            c.rect(
+                w - 9,
+                start + (a - bar) * self.scroll / self.max,
+                4,
+                bar,
+                2,
+                0xe7e7e7,
+            )
+        }
+        if let Some(id) = self.zoom.clone().as_ref() {
+            self.ensure_pic(id);
+            let (iw, ih) = self.photo_size(id, w - 90, h - 110);
+            c.rect(0, 0, w, h, 0, 0x222426);
+            c.img((w - iw) / 2, (h - ih) / 2, iw, ih, self.pics.get(id));
+            c.text(w - 36, 25, "×", 6, WHITE);
+        }
+    }
+}
+
+unsafe fn highlight(c: &Canvas, x: i32, y: i32, s: &str, font: usize, words: &[String]) {
+    if words.is_empty() {
+        return;
+    }
+    let lower = s.to_ascii_lowercase();
+    for word in words {
+        for (i, t) in lower.match_indices(word.as_str()) {
+            let a = c.width(&s[..i], font);
+            let b = c.width(&s[..i + t.len()], font);
+            c.rect(x + a, y + 3, b - a, 18, 1, 0xf7e4ac);
+        }
+    }
+}

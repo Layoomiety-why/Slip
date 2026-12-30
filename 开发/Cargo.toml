@@ -3,13 +3,25 @@ name = "slip"
 version = "0.1.0"
 edition = "2021"
 
+default-run="slip-win32"
+[[bin]]
+name="slip-win32"
+path="src/win32/main.rs"
+[[bin]]
+name="slip"
+path="src/main.rs"
+required-features=["legacy"]
+[features]
+legacy=["dep:eframe","dep:arboard"]
 [dependencies]
-eframe = {version="0.31.1", default-features=false, features=["default_fonts","glow"]}
+windows = { version = "0.58", features = ["Win32_UI_Controls_RichEdit","Win32_UI_Shell_PropertiesSystem", "Win32_Foundation", "Win32_System_Com","Win32_System_Com_StructuredStorage","Win32_System_Variant"] }
+windows-sys={version="0.59",features=["Win32_Foundation","Win32_Graphics_Gdi","Win32_Graphics_Dwm","Win32_System_LibraryLoader","Win32_UI_HiDpi","Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_UI_Input_Ime","Win32_UI_Controls","Win32_UI_Shell","Win32_System_DataExchange","Win32_System_Memory","Win32_System_Ole"]}
+eframe = {optional=true,version="0.31.1", default-features=false, features=["default_fonts","glow"]}
 chrono = "0.4"
-rusqlite = { version="0.33", features=["bundled","backup"] }
+rusqlite = { version="0.33", features=["bundled","backup","functions"] }
 anyhow = "1"
 pulldown-cmark = { version="0.13", default-features=false }
-arboard = { version="3.4", default-features=false, features=["image-data"] }
+arboard = {optional=true, version="3.4", default-features=false, features=["image-data"] }
 image = { version="0.25", default-features=false,features=["png","jpeg"] }
 rfd = {version="0.15",default-features=false}
 [profile.release]

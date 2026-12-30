@@ -11,6 +11,25 @@ cargo test --release --locked
 cargo build --release --locked
 ```
 
-生成的 slip.exe 可单独运行。默认使用 %LOCALAPPDATA%\Slip，测试前请把 SLIP_DATA_DIR 设置为独立目录。启用 SLIP_BENCH 时会把首帧逻辑计时写入该目录的 frame-ms.txt。
+默认生成 slip-win32.exe。安装版位于 F:\Program Files\Slip\轻笺.exe，旁边的轻笺.data-dir 指向 F:\AppData\Slip。日常使用请从开始菜单的「轻笺 Slip」启动。下面的开发入口不共享 F 盘库。本机可直接运行「运行/轻笺-Win32.exe」。旧版保留为可选构建 cargo build --release --locked --features legacy --bin slip。两个版本共用 %LOCALAPPDATA%\Slip\slip.sqlite3 和 slip.lock，同一个库同时只能打开一个窗口。可在启动前用 SLIP_DATA_DIR 指定其他目录。
 
-备份和导出位于左上角更多菜单。请将备份存到笔记目录以外的位置。Markdown 导出包含同级 images 目录，移动笔记时一并保留。手动备份涵盖回收站、草稿和原图。
+左上角「···」提供手动备份、恢复、导出全部 Markdown 和查看数据目录。建议把备份存到笔记目录以外的位置。备份包括回收站、草稿和原图。恢复前程序会先备份当前库。导出的笔记.md 和同级 images 目录应一起移动。
+
+## Win32 性能复测
+
+在开发目录运行 python src/win32/measure.py "运行/轻笺-Win32.exe"。脚本使用 psutil 和 Pillow，创建独立临时目录，覆盖 src/win32/installed-results.json。每轮重新启动进程和创建模拟库。首轮空库包含建表。其他各轮的首条笔记含一张 800×480 PNG。脚本检查退出状态及落盘内容。只有带 --measure 参数且临时目录带测试标记才会执行输入探针。
+
+- launch_ms 从调用 Popen 前到收到首字回读标记，含创建进程和轮询。main_us 前两项为进入 Rust main 至聚焦、至回读的微秒数，后续为焦点检查、字符检查、DwmFlush 返回值、DPI、客户区宽高。
+- samples 各列为启动后秒数、子进程数、USS、工作集、私有提交、系统报告的峰值工作集。内存单位均为 MiB。每约 100 ms 采样。median 对空闲场景取标记后 1.2 秒起至关窗，操作场景取标记后 0.3 至 3.55 秒，各自计算前三项内存中位数。peak_uss 为该时段采样最大值。
+- 默认单元测试使用隐藏原生控件和离屏画布。设置 SLIP_BUTTON_RENDER 为可写 PNG 路径，可保存 200% 缩放下的按钮局部测试图。
+
+## 使用与安装
+
+- 每日回顾按本地日期展示最多 5 条旧笔记。随机漫步可再次点击入口或「换一批」，有至少 10 条旧笔记时相邻两批不重复。今天的笔记和回收站内容不会入选。
+- 点击卡片右上角「···」打开菜单，可用上下键和 Enter 选择，Esc 或点击外部关闭。删除的笔记可从回收站恢复。
+
+- 新建和编辑时 Enter 或 Ctrl+Enter 保存，Shift+Enter 换行。Ctrl+N 新建，Ctrl+K 搜索。输入法组合期间优先交给输入法。
+- Ctrl+B 加粗、Ctrl+I 斜体、Ctrl+Shift+X 删除线，Ctrl+1/2/3 设置标题，Ctrl+0 清除行前格式，Ctrl+Shift+7/8/9 为有序列表、无序列表、引用。RichEdit 支持 Ctrl+Z 撤销和 Ctrl+Y 重做。标签在输入时显示为蓝色，保存为纯文本。
+- 输入 # 后用方向键、鼠标或滚轮选标签，Tab 或 Enter 确认，Esc 关闭。输入新标签后空格结束。输入井号和空格表示标题。
+- 搜索空格分开的多个词，#标签可精确限定标签，父标签包含子级。在搜索结果页的「筛选」菜单选自定义日期后直接编辑搜索框中的 YYYY-MM-DD..YYYY-MM-DD。取消搜索用 Esc 或 ×。
+- 构建图标资源使用 GNU windres，图标源在 assets/icons.ps1。install-local.py 仅供本机首次安装，依赖 pywin32 和已关闭的旧版轻笺库，遇到已有目标会停止。升级只更换程序并保留数据目录配置。

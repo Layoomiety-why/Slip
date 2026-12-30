@@ -20,10 +20,30 @@ CREATE TABLE IF NOT EXISTS images(id INTEGER PRIMARY KEY AUTOINCREMENT,png BLOB 
 CREATE TABLE IF NOT EXISTS drafts(name TEXT PRIMARY KEY,body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS favorites(tag TEXT PRIMARY KEY);
 PRAGMA user_version=1; PRAGMA application_id=1397508432;";
+pub fn date_range(s: &str) -> Option<(String, String)> {
+    let (a, b) = s.split_once("..")?;
+    let a = a.parse::<chrono::NaiveDate>().ok()?;
+    let b = b.parse::<chrono::NaiveDate>().ok()?;
+    Some((a.min(b).to_string(), a.max(b).to_string()))
+}
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
         let conn = Connection::open(dir.join("slip.sqlite3"))?;
+        // SplitMix64 finalizer distributes consecutive row ids across the whole ranking.
+        conn.create_scalar_function(
+            "review_rank",
+            2,
+            rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC
+                | rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            |ctx| {
+                let mut x = (ctx.get::<i64>(0)? as u64)
+                    .wrapping_add((ctx.get::<i64>(1)? as u64).wrapping_mul(0x9e3779b97f4a7c15));
+                x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+                x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+                Ok((x ^ (x >> 31)) as i64)
+            },
+        )?;
         conn.busy_timeout(std::time::Duration::from_secs(2))?;
         conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")?;
         let id: i64 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
@@ -138,53 +158,73 @@ impl Store {
             days,
         })
     }
-    pub fn list(&self, q: &Query, limit: i64, offset: i64) -> Result<Vec<Note>> {
+    fn select(q: &Query) -> (String, Vec<rusqlite::types::Value>, &'static str) {
         let day = if let View::Day(d) = &q.view {
             d.as_str()
         } else {
             ""
         };
         let seed = match q.view {
-            View::Daily => Local::now().timestamp() / 86400,
+            View::Daily => i64::from(chrono::Datelike::num_days_from_ce(
+                &Local::now().date_naive(),
+            )),
             View::Random(seed) => seed,
             _ => 0,
         };
         let order = if seed != 0 {
-            "((id*48271+?7)*((?7%773)+1023))%2147483647"
+            "review_rank(id,?8)"
+        } else if q.oldest {
+            "created,id"
         } else {
             "pin DESC,created DESC,id DESC"
         };
-        let sql = format!(
-            "SELECT id,body,created,pin FROM notes WHERE trash=?1 AND created>=?2
- AND (?3='' OR instr(lower(body),lower(?3))>0)
- AND (?4='' OR id IN (SELECT note FROM tags WHERE tag=?4))
- AND (?5='' OR date(created/1000,'unixepoch','localtime')=?5)
- AND (?6=0 OR instr(body,'](slip:')>0)
- AND (?7=0 OR created < strftime('%s','now','localtime','start of day','utc')*1000)
- ORDER BY {order} LIMIT ?8 OFFSET ?9"
-        );
+        let mut sql=" FROM notes WHERE trash=? AND created>=? AND (?='' OR id IN (SELECT note FROM tags WHERE tag=?)) AND (?='' OR date(created/1000,'unixepoch','localtime')=?) AND (?=0 OR instr(body,'](slip:')>0) AND (?=0 OR created < strftime('%s','now','localtime','start of day','utc')*1000)".to_string();
+        let mut args: Vec<rusqlite::types::Value> = vec![
+            (q.view == View::Trash).into(),
+            q.since.into(),
+            q.view.tag().to_string().into(),
+            q.view.tag().to_string().into(),
+            day.to_string().into(),
+            day.to_string().into(),
+            q.photos.into(),
+            seed.into(),
+        ];
+        for word in q.search.split_whitespace() {
+            if let Some(tag) = word.strip_prefix('#').filter(|t| !t.is_empty()) {
+                sql.push_str(" AND id IN (SELECT note FROM tags WHERE tag=? COLLATE NOCASE)");
+                args.push(tag.to_string().into());
+            } else if let Some((from, to)) = date_range(word) {
+                sql.push_str(" AND date(created/1000,'unixepoch','localtime') BETWEEN ? AND ?");
+                args.push(from.into());
+                args.push(to.into());
+            } else {
+                sql.push_str(" AND instr(lower(body),?)>0");
+                args.push(word.to_ascii_lowercase().into());
+            }
+        }
+        (sql, args, order)
+    }
+    pub fn matches(&self, q: &Query) -> Result<usize> {
+        let (sql, args, _) = Self::select(q);
+        Ok(self.0.query_row(
+            &format!("SELECT count(*){sql}"),
+            rusqlite::params_from_iter(args),
+            |r| r.get(0),
+        )?)
+    }
+    pub fn list(&self, q: &Query, limit: i64, offset: i64) -> Result<Vec<Note>> {
+        let (sql, mut args, order) = Self::select(q);
+        args.extend([rusqlite::types::Value::from(limit), offset.into()]);
+        let sql = format!("SELECT id,body,created,pin{sql} ORDER BY {order} LIMIT ? OFFSET ?");
         let mut stmt = self.0.prepare_cached(&sql)?;
-        let rows = stmt.query_map(
-            params![
-                q.view == View::Trash,
-                q.since,
-                q.search.trim(),
-                q.view.tag(),
-                day,
-                q.photos,
-                seed,
-                limit,
-                offset
-            ],
-            |r| {
-                Ok(Note {
-                    id: r.get(0)?,
-                    body: r.get(1)?,
-                    time: r.get(2)?,
-                    pin: r.get(3)?,
-                })
-            },
-        )?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args), |r| {
+            Ok(Note {
+                id: r.get(0)?,
+                body: r.get(1)?,
+                time: r.get(2)?,
+                pin: r.get(3)?,
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }

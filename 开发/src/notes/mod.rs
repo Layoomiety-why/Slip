@@ -106,6 +106,7 @@ pub struct Query {
     pub search: String,
     pub since: i64,
     pub photos: bool,
+    pub oldest: bool,
 }
 #[test]
 fn tag_rules() {

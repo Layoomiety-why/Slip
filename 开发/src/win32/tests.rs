@@ -1,0 +1,422 @@
+use super::*;
+// Private hidden host for control state. Render only the app's own draw calls into a fresh bitmap.
+unsafe fn host() -> HWND {
+    let w = CreateWindowExW(
+        0,
+        wide("STATIC").as_ptr(),
+        null(),
+        WS_POPUP,
+        0,
+        0,
+        1440,
+        878,
+        null_mut(),
+        null_mut(),
+        GetModuleHandleW(null()),
+        null(),
+    );
+    assert!(!w.is_null());
+    w
+}
+
+fn fixture(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "轻笺-{}-{}-{}",
+        name,
+        std::process::id(),
+        Local::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    dir
+}
+#[test]
+fn interactions() -> anyhow::Result<()> {
+    let dir = fixture("存储");
+    unsafe {
+        let w = host();
+        let mut app = App::init(w, Library::open(&dir)?);
+        assert!(Library::open(&dir).is_err());
+        set(app.editor, "#计划/读书\n\n初稿");
+        app.act(Act::Save, false, false);
+        let id = app.notes[0].id;
+        app.act(Act::Edit(id), false, true);
+        set(app.editor, "#计划/读书\n\n**更新**");
+        app.save();
+        set(app.search, "更新");
+        app.refresh();
+        assert_eq!(app.list.len(), 1);
+        set(app.search, "初稿");
+        app.refresh();
+        assert!(app.list.is_empty());
+        app.act(Act::Go("计划".into()), false, false);
+        assert_eq!(app.list.len(), 1);
+        assert_eq!(read(app.editor), "#计划\n\n");
+        app.toggle(id, true);
+        assert!(app.list.is_empty());
+        app.act(Act::Go("@trash".into()), false, false);
+        assert_eq!(app.list.len(), 1);
+        app.act(Act::Restore(id), false, false);
+        assert!(app.list.is_empty());
+        app.act(Act::Go("@all".into()), false, false);
+        set(app.editor, "未提交的草稿");
+        assert!(app.remember());
+        drop(app);
+        DestroyWindow(w);
+        let w = host();
+        let mut app = App::init(w, Library::open(&dir)?);
+        assert_eq!(read(app.editor), "未提交的草稿");
+        assert_eq!(app.notes[0].body, "#计划/读书\n\n**更新**");
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(33, 12, image::Rgb([123, 14, 95]))
+            .write_to(&mut bytes, image::ImageFormat::Png)?;
+        let pic = Photo::decode(bytes.get_ref(), false)?;
+        let png = pic.png()?;
+        assert_eq!(
+            image::load_from_memory(&png)?.to_rgb8().get_pixel(1, 1).0,
+            [123, 14, 95]
+        );
+        let key = app.lib.db.store_image(&png)?;
+        set(app.editor, &format!("![图片](slip:{key})"));
+        app.save();
+        app.only_img = true;
+        app.refresh();
+        assert_eq!(app.list.len(), 1);
+        assert!(app.ensure_pic(&key.to_string()));
+        let path = app.lib.db.backup(&dir)?;
+        assert_eq!(transfer::inspect(&path)?, (2, 1));
+        let dest = app.lib.db.export(&dir, &app.selected()?)?;
+        assert_eq!(
+            std::fs::read(dest.parent().unwrap().join(format!("images/{key}.png")))?,
+            png
+        );
+        app.toggle(app.notes[0].id, true);
+        app.lib.db.restore(&path, &dir.join("恢复前"))?;
+        app.refresh();
+        assert_eq!(app.list.len(), 1);
+        drop(app);
+        DestroyWindow(w);
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+#[test]
+fn save_button_clearance() -> anyhow::Result<()> {
+    let dir = fixture("布局");
+    unsafe {
+        let win = host();
+        let mut app = App::init(win, Library::open(&dir)?);
+        set(app.editor, "测试");
+        app.save();
+        for d in [96, 120, 144, 192] {
+            let dc = CreateCompatibleDC(null_mut());
+            let bmp = CreateBitmap(px(1180, d), px(780, d), 1, 32, null());
+            let old = SelectObject(dc, bmp);
+            let fonts = Fonts::new(d);
+            let c = Canvas {
+                dc,
+                d,
+                f: fonts.handles.clone(),
+            };
+            for edit in [false, true] {
+                if edit {
+                    app.act(Act::Edit(app.notes[0].id), false, true);
+                } else {
+                    app.reset();
+                }
+                for text in ["文字", "第一行\n第二行\n第三行\n第四行"] {
+                    set(app.editor, text);
+                    app.draw(&c, 1180, 780);
+                    assert!(!app.hits.iter().any(|h| h.4 == Act::Filter));
+                    let Hit(x, y, _, _, _) =
+                        *app.hits.iter().find(|hit| hit.4 == Act::Save).unwrap();
+                    let mut rc: RECT = std::mem::zeroed();
+                    assert_ne!(GetWindowRect(app.editor, &mut rc), 0);
+                    let mut pt = POINT {
+                        x: rc.left,
+                        y: rc.bottom,
+                    };
+                    ScreenToClient(win, &mut pt);
+                    assert!(
+                        px(y, d) - pt.y >= px(4, d) - 1,
+                        "dpi {d}, bottom {}, top {}",
+                        pt.y,
+                        px(y, d)
+                    );
+                    assert_eq!(GetPixel(dc, px(x + 12, d), px(y + 1, d)), rgb(GREEN));
+                    assert_eq!(app.hit(x + 12, y + 1), Some(Act::Save));
+                    if d == 192 && !edit && text == "文字" {
+                        assert_eq!(px(y, d) - pt.y, 8);
+                        if let Some(dest) = std::env::var_os("SLIP_BUTTON_RENDER") {
+                            // Composite the hidden EDIT onto our own GDI test surface.
+                            let state = SaveDC(dc);
+                            SetViewportOrgEx(dc, pt.x, pt.y - (rc.bottom - rc.top), null_mut());
+                            SendMessageW(app.editor, WM_PRINTCLIENT, dc as _, PRF_CLIENT as isize);
+                            RestoreDC(dc, state);
+                            let (w, h) = (268, 184);
+                            let out = CreateCompatibleDC(dc);
+                            let photo = Photo {
+                                handle: CreateBitmap(w, h, 1, 32, null()),
+                                w,
+                                h,
+                            };
+                            let prev = SelectObject(out, photo.handle);
+                            BitBlt(out, 0, 0, w, h, dc, px(x, d) - 156, px(y, d) - 70, SRCCOPY);
+                            SelectObject(out, prev);
+                            DeleteDC(out);
+                            std::fs::write(dest, photo.png()?)?;
+                        }
+                    }
+                }
+            }
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+        }
+        DestroyWindow(win);
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn shortcuts_and_search() -> anyhow::Result<()> {
+    let dir = fixture("快捷键");
+    unsafe {
+        let w = host();
+        let mut app = App::init(w, Library::open(&dir)?);
+        let e = app.editor;
+        for (key, shift, expected) in [
+            (VK_B, false, "**你好**"),
+            (VK_I, false, "*你好*"),
+            (VK_X, true, "~~你好~~"),
+            (VK_1, false, "# 你好"),
+            (VK_2, false, "## 你好"),
+            (VK_3, false, "### 你好"),
+            (VK_7, true, "1. 你好"),
+            (VK_8, true, "- 你好"),
+            (VK_9, true, "> 你好"),
+        ] {
+            set(e, "你好");
+            SendMessageW(e, EM_SETSEL, 0, -1);
+            assert!(input::format_key(e, key, shift));
+            assert_eq!(read(e), expected);
+            input::format_key(e, key, shift);
+            assert_eq!(read(e), "你好");
+        }
+        set(e, "🌿");
+        input::format_key(e, VK_B, false);
+        assert_eq!(input::range(e).1, 4);
+        let t = "🌿\r\n#读尾 继续";
+        let v = t.encode_utf16().collect::<Vec<_>>();
+        assert_eq!(picker::token(&v, 6), Some((5, 7, "读".into())));
+        assert!(picker::token(&[35, 32], 2).is_none());
+        for i in 0..45 {
+            app.lib
+                .db
+                .save(0, &format!("#记录/阅读 中文 Slip {i}"), "new:")?;
+        }
+        app.index();
+        app.refresh();
+        app.scroll = 140;
+        set(app.search, "sLIP 中文 #记录");
+        app.search_now();
+        assert_eq!(app.total, 45);
+        assert_eq!(app.notes.len(), 20);
+        app.load(true);
+        assert_eq!(app.notes.len(), 40);
+        app.oldest = true;
+        app.refresh();
+        assert_eq!(app.notes[0].id, 1);
+        set(app.search, "2000-01-01..2001-01-01");
+        app.search_now();
+        assert_eq!(app.total, 0);
+        app.act(Act::Clear, false, false);
+        assert_eq!(app.scroll, 140);
+        drop(app);
+        DestroyWindow(w);
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+#[test]
+fn previews() -> anyhow::Result<()> {
+    let Some(root) = std::env::var_os("SLIP_PREVIEWS") else {
+        return Ok(());
+    };
+    let dir = fixture("预览");
+    unsafe {
+        let w = host();
+        let mut app = App::init(w, Library::open(&dir)?);
+        for s in [
+            "#日常/城市\n\n下班后换了一条路。原来小巷子里还藏着一家唱片店。",
+            "#阅读/摘记\n\n写日记时，试着少下一点结论，多记几个散步途中看到的细节。",
+            "#日常/散步\n\n周六的散步路线：沿河向南，过第二座桥，到旧书店坐一会儿。",
+            "#灵感/设计\n\n**散步时想到的事**\n\n记录一个念头，只需要打开、写下、按回车。",
+        ] {
+            app.lib.db.save(0, s, "new:")?;
+        }
+        app.index();
+        app.reset();
+        let dc = CreateCompatibleDC(null_mut());
+        let fonts = Fonts::new(96);
+        let c = Canvas {
+            dc,
+            d: 96,
+            f: fonts.handles.clone(),
+        };
+        let photo = Photo {
+            handle: CreateBitmap(1080, 720, 1, 32, null()),
+            w: 1080,
+            h: 720,
+        };
+        for search in [false, true] {
+            let old = SelectObject(dc, photo.handle);
+            SetBkMode(dc, TRANSPARENT as _);
+            if search {
+                set(app.search, "散步");
+                app.search_now();
+            } else {
+                set(app.editor, "#");
+            }
+            app.draw(&c, 1080, 720);
+            let mut point = POINT { x: 0, y: 0 };
+            for edit in [app.search, app.editor] {
+                if search && edit == app.editor {
+                    continue;
+                }
+                let mut r = std::mem::zeroed();
+                GetWindowRect(edit, &mut r);
+                point = POINT {
+                    x: r.left,
+                    y: r.top,
+                };
+                ScreenToClient(w, &mut point);
+                if edit == app.search {
+                    c.text(
+                        point.x,
+                        30,
+                        if search { "散步" } else { "Ctrl+K" },
+                        0,
+                        if search { INK } else { GRAY },
+                    );
+                    continue;
+                }
+                let st = SaveDC(dc);
+                SetViewportOrgEx(dc, point.x, point.y, null_mut());
+                SendMessageW(edit, WM_PRINTCLIENT, dc as _, PRF_CLIENT as _);
+                RestoreDC(dc, st);
+            }
+            if !search {
+                app.picker.rows = app.tags.keys().cloned().collect();
+                let st = SaveDC(dc);
+                SetViewportOrgEx(dc, point.x, point.y + 24, null_mut());
+                app.picker.paint(&c);
+                RestoreDC(dc, st);
+            }
+            SelectObject(dc, old);
+            std::fs::write(
+                std::path::PathBuf::from(&root).join(if search {
+                    "search.png"
+                } else {
+                    "tags.png"
+                }),
+                photo.png()?,
+            )?;
+        }
+        DeleteDC(dc);
+        DestroyWindow(w);
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn rich_edit_styles_and_undo() -> anyhow::Result<()> {
+    let dir = fixture("排版");
+    unsafe {
+        let w = host();
+        let app = App::init(w, Library::open(&dir)?);
+        let e = app.editor;
+        let doc = rich::document(e).unwrap();
+        let color = |i| {
+            doc.Range(i, i + 1)
+                .unwrap()
+                .GetFont()
+                .unwrap()
+                .GetForeColor()
+                .unwrap() as u32
+        };
+        let text = "🌿\n#中文/测试 正文\n`#代码` [#链接](url)\n# 标题";
+        set(e, text);
+        assert_eq!(read(e), text);
+        assert_eq!(color(3), rgb(BLUE));
+        assert_eq!(color(8), rgb(BLUE));
+        for i in [9, 10, 14, 20, 31] {
+            assert_eq!(color(i), rgb(INK), "index {i}");
+        }
+        let para = doc.Range(0, 1)?.GetPara()?;
+        assert_eq!(para.GetLineSpacing()?, 19.5);
+        assert_eq!(para.GetSpaceAfter()?, 3.75);
+        input::replace(e, 3, 4, "");
+        rich::style(e);
+        assert_eq!(color(3), rgb(INK));
+        assert_eq!(input::range(e).1, 3);
+        SendMessageW(e, windows_sys::Win32::UI::Controls::EM_UNDO, 0, 0);
+        assert_eq!(read(e), text);
+        set(e, "一\n二");
+        SendMessageW(e, EM_SETSEL, 0, -1);
+        input::format_key(e, VK_7, true);
+        assert_eq!(read(e), "1. 一\n2. 二");
+        DestroyWindow(w);
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn review_navigation() -> anyhow::Result<()> {
+    let dir = fixture("回顾");
+    unsafe {
+        let w = host();
+        let mut app = App::init(w, Library::open(&dir)?);
+        for i in 0..17 {
+            app.lib.db.save(0, &format!("旧笔记{i}"), "")?;
+        }
+        app.lib
+            .db
+            .0
+            .execute("UPDATE notes SET created=1000 WHERE id<=16", [])?;
+        app.lib
+            .db
+            .0
+            .execute("UPDATE notes SET trash=1 WHERE id=16", [])?;
+        let go = |a: &mut App, v: &str| {
+            a.act(Act::Go(v.into()), false, false);
+            assert_eq!(a.scroll, 0);
+            a.notes.iter().map(|n| n.id).collect::<Vec<_>>()
+        };
+        let daily = go(&mut app, "@daily");
+        assert_eq!(daily.len(), 5);
+        assert_eq!(daily, go(&mut app, "@daily"));
+        let mut prev = go(&mut app, "@rand");
+        for i in 0..10 {
+            if i == 5 {
+                assert_eq!(daily, go(&mut app, "@daily"));
+            }
+            let next = go(&mut app, "@rand");
+            assert_eq!(next.len(), 5);
+            assert!(next.iter().all(|id| *id <= 15 && !prev.contains(id)));
+            prev = next;
+        }
+        app.lib
+            .db
+            .0
+            .execute("UPDATE notes SET trash=1 WHERE id>3", [])?;
+        assert_eq!(go(&mut app, "@rand").len(), 3);
+        app.lib.db.0.execute("UPDATE notes SET trash=1", [])?;
+        assert!(go(&mut app, "@daily").is_empty());
+        DestroyWindow(w);
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
