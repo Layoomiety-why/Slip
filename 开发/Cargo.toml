@@ -1,0 +1,17 @@
+[package]
+name = "slip"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+eframe = {version="0.31.1", default-features=false, features=["default_fonts","glow"]}
+chrono = "0.4"
+rusqlite = { version="0.33", features=["bundled","backup"] }
+anyhow = "1"
+pulldown-cmark = { version="0.13", default-features=false }
+arboard = { version="3.4", default-features=false, features=["image-data"] }
+image = { version="0.25", default-features=false,features=["png","jpeg"] }
+rfd = {version="0.15",default-features=false}
+[profile.release]
+strip=true
+opt-level=2
