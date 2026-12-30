@@ -203,7 +203,6 @@ impl Slip {
         ui.add_space(12.);
         for (label, v) in [
             ("\u{e80a}   全部笔记", View::All),
-            ("\u{e81c}   每日回顾", View::Daily),
             (
                 "\u{e8b1}   随机漫步",
                 View::Random(Local::now().timestamp_millis() % 100000),

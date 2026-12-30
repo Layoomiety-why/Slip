@@ -37,10 +37,7 @@ use windows_sys::Win32::{
         Ole::{CF_BITMAP, CF_UNICODETEXT},
     },
     UI::{
-        Controls::{
-            EM_GETLINECOUNT, EM_REPLACESEL, EM_SETCUEBANNER, EM_SETLIMITTEXT, EM_SETMARGINS,
-            EM_SETSEL,
-        },
+        Controls::{EM_GETLINECOUNT, EM_REPLACESEL, EM_SETLIMITTEXT, EM_SETMARGINS, EM_SETSEL},
         HiDpi::*,
         Input::KeyboardAndMouse::*,
         Shell::SetCurrentProcessExplicitAppUserModelID,
@@ -68,6 +65,8 @@ unsafe fn set(e: HWND, s: &str) {
 #[derive(Clone, Debug, PartialEq)]
 enum Act {
     Go(String),
+    Sidebar,
+    Shuffle,
     Fold(String),
     PinTag(String),
     Save,
@@ -108,6 +107,7 @@ struct App {
     side: i32,
     max: i32,
     max_side: i32,
+    collapsed: bool,
     left: i32,
     filter: i32,
     only_img: bool,
@@ -176,7 +176,7 @@ impl App {
         let editor = make((ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL) as u32);
         rich::init(editor);
         let search = make(ES_AUTOHSCROLL as u32);
-        SendMessageW(search, EM_SETCUEBANNER, 1, wide("Ctrl+K").as_ptr() as _);
+        windows_sys::Win32::UI::Shell::SetWindowSubclass(search, Some(search_proc), 1, 0);
         let mut app = Self {
             win,
             fonts,
@@ -195,6 +195,7 @@ impl App {
             side: 0,
             max: 0,
             max_side: 0,
+            collapsed: false,
             left: 0,
             filter: 0,
             only_img: false,
@@ -272,14 +273,21 @@ impl App {
             }
             return;
         }
+        let shuffle = a == Act::Shuffle;
         match a {
-            Act::Go(v) => {
+            Act::Go(_) | Act::Shuffle => {
+                let v = if let Act::Go(v) = a {
+                    v
+                } else {
+                    "@rand".into()
+                };
                 if !self.remember() {
                     return;
                 }
                 KillTimer(self.win, 85);
                 self.oldest = false;
-                if self.view == "@rand" && !self.searching {
+                self.previous_batch.clear();
+                if shuffle && self.view == "@rand" && !self.searching {
                     self.previous_batch = self.notes.iter().map(|n| n.id).collect();
                 }
                 self.view = v;
@@ -291,6 +299,13 @@ impl App {
                 set(self.search, "");
                 self.reset();
                 self.focus_editor();
+            }
+            Act::Sidebar => {
+                self.collapsed = !self.collapsed;
+                self.hover = None;
+                self.picker.hide();
+                self.layout_dirty = true;
+                redraw(self.win);
             }
             Act::Fold(t) => {
                 if !self.fold.remove(&t) {
@@ -513,6 +528,40 @@ impl App {
             .map(|h| h.4.clone())
     }
 }
+unsafe extern "system" fn search_proc(
+    w: HWND,
+    msg: u32,
+    a: usize,
+    b: isize,
+    _id: usize,
+    _data: usize,
+) -> isize {
+    let result = windows_sys::Win32::UI::Shell::DefSubclassProc(w, msg, a, b);
+    if msg == WM_PAINT && GetWindowTextLengthW(w) == 0 && GetFocus() != w {
+        let dc = GetDC(w);
+        let old = SaveDC(dc);
+        let mut r = std::mem::zeroed();
+        GetClientRect(w, &mut r);
+        SelectObject(dc, SendMessageW(w, WM_GETFONT, 0, 0) as _);
+        SetBkMode(dc, TRANSPARENT as _);
+        SetTextColor(dc, rgb(0xaaaaaa));
+        DrawTextW(
+            dc,
+            wide("搜索").as_mut_ptr(),
+            -1,
+            &mut r,
+            DT_SINGLELINE | DT_VCENTER,
+        );
+        RestoreDC(dc, old);
+        ReleaseDC(w, dc);
+    } else if matches!(
+        msg,
+        WM_SETFOCUS | WM_KILLFOCUS | WM_SETTEXT | WM_CHAR | WM_CUT | WM_CLEAR
+    ) {
+        InvalidateRect(w, null(), 1);
+    }
+    result
+}
 unsafe fn redraw(w: HWND) {
     InvalidateRect(w, null(), 0);
 }
@@ -645,7 +694,7 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
                 u.picker.step(-diff.signum());
                 return Some(0);
             }
-            if x < u.left {
+            if !u.collapsed && x < u.left {
                 u.side = (u.side - diff * 2 / 3).clamp(0, u.max_side)
             } else if u.editing == 0 {
                 u.scroll = (u.scroll - diff).clamp(0, u.max);
@@ -699,14 +748,6 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
             }
         }
         WM_TIMER => {
-            if a == 86 {
-                KillTimer(w, 86);
-                if u.view == "@daily" && u.editing == 0 && !u.searching && u.sel.is_none() {
-                    u.scroll = 0;
-                    u.refresh();
-                    redraw(w);
-                }
-            }
             if a == 85 {
                 u.search_now();
             }
@@ -834,6 +875,10 @@ unsafe fn key(u: &mut App, msg: &MSG) -> bool {
             }
             _ => u.picker.hide(),
         }
+    }
+    if ctrl && k == VK_OEM_5 {
+        u.act(Act::Sidebar, false, false);
+        return true;
     }
     if e == u.editor && ctrl && matches!(k, VK_Z | VK_Y) {
         SendMessageW(
@@ -989,7 +1034,7 @@ fn main() {
         let w = CreateWindowExW(
             0,
             name.as_ptr(),
-            wide("轻笺 · Slip").as_ptr(),
+            wide(concat!("轻笺 · Slip v", env!("CARGO_PKG_VERSION"))).as_ptr(),
             style,
             (area.left + area.right - ww) / 2,
             (area.top + area.bottom - hh) / 2,
@@ -1064,6 +1109,13 @@ fn main() {
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            if matches!(
+                msg.message,
+                WM_PAINT | WM_CHAR | WM_KEYUP | WM_KEYDOWN | WM_LBUTTONUP | WM_IME_ENDCOMPOSITION
+            ) || msg.message == WM_APP + 2
+            {
+                rich::fit_caret(editor);
+            }
         }
         UI.with(|cell| {
             cell.borrow_mut().take();

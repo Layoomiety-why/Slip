@@ -112,7 +112,7 @@ impl Slip {
     }
     pub fn reload(&mut self) -> Result<()> {
         self.flush()?;
-        let limit = if matches!(self.q.view, View::Daily | View::Random(_)) {
+        let limit = if matches!(self.q.view, View::Random(_)) {
             5
         } else {
             20

@@ -12,40 +12,6 @@ fn icon(c: &Canvas, x: i32, y: i32, i: i32, color: u32) {
                     }
                 }
             }
-            1 => {
-                c.poly(
-                    x,
-                    y,
-                    &[
-                        (7, 1),
-                        (10, 7),
-                        (16, 9),
-                        (10, 11),
-                        (7, 17),
-                        (5, 11),
-                        (0, 9),
-                        (5, 7),
-                    ],
-                    color,
-                    true,
-                );
-                c.poly(
-                    x,
-                    y,
-                    &[
-                        (14, 0),
-                        (15, 2),
-                        (18, 3),
-                        (15, 4),
-                        (14, 7),
-                        (13, 4),
-                        (10, 3),
-                        (13, 2),
-                    ],
-                    color,
-                    true,
-                );
-            }
             2 => {
                 c.rect(x + 1, y, 6, 9, 3, color);
                 c.rect(x + 3, y + 10, 5, 3, 2, color);
@@ -124,11 +90,18 @@ impl App {
         let mut y = -self.side;
         c.text(l, y + 30, "轻笺", 2, 0x171717);
         for i in 0..3 {
-            c.rect(r - 17 + i * 6, y + 28, 3, 3, 2, GRAY);
+            c.rect(r - 52 + i * 6, y + 28, 3, 3, 2, GRAY);
         }
-        self.hits.push(Hit(r - 30, y + 14, 39, 31, Act::Library));
+        self.hits.push(Hit(r - 60, y + 14, 30, 31, Act::Library));
         c.rect(l + 41, y + 22, 29, 16, 3, 0xa2a2a2);
         c.text(l + 46, y + 30, "Slip", 4, WHITE);
+        c.text(
+            l + 77,
+            y + 30,
+            concat!("v", env!("CARGO_PKG_VERSION")),
+            4,
+            GRAY,
+        );
         for (i, (n, cap)) in [
             (self.count as i64, "笔记"),
             (self.tags.len() as i64, "标签"),
@@ -216,15 +189,8 @@ impl App {
             c.text(l + 28, at + 15, name, 0, color);
             this.hits.push(Hit(l - 7, at, r - l + 15, 31, a));
         };
-        for (i, (v, n)) in [
-            ("@all", "全部笔记"),
-            ("@daily", "每日回顾"),
-            ("@rand", "随机漫步"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            nav(self, y, v, n, i as _);
+        for (i, v, n) in [(0, "@all", "全部笔记"), (2, "@rand", "随机漫步")] {
+            nav(self, y, v, n, i);
             y += 32;
         }
         y += 29;
@@ -308,7 +274,20 @@ impl App {
         self.max_side = (y + 65 + self.side - h).max(0);
     }
     unsafe fn header(&mut self, c: &Canvas, right: i32) {
-        let x = self.left;
+        let bx = if self.collapsed {
+            self.left
+        } else {
+            self.left - 46
+        };
+        let hot = self.hover == Some(Act::Sidebar);
+        if hot {
+            c.rect(bx, 15, 30, 30, 7, 0xeaeaea);
+        }
+        for j in 0..3 {
+            c.rect(bx + 7, 24 + j * 5, 16, 2, 1, if hot { INK } else { GRAY });
+        }
+        self.hits.push(Hit(bx, 14, 30, 32, Act::Sidebar));
+        let x = self.left + if self.collapsed { 39 } else { 0 };
         let box_x = right - 255;
         icon(c, x + 1, 22, 4, INK);
         self.hits.push(Hit(x, 12, 24, 36, Act::Go("@all".into())));
@@ -338,10 +317,16 @@ impl App {
             }
             dx += sw + 10;
         }
-        if self.view == "@rand" {
-            c.text(dx, 30, "换一批", 1, BLUE);
-            self.hits
-                .push(Hit(dx, 10, 60, 36, Act::Go(self.view.clone())))
+        if self.view == "@rand" && !self.searching {
+            if self.count > self.notes.len() {
+                if self.hover == Some(Act::Shuffle) {
+                    c.rect(dx, 14, 68, 32, 8, 0xe9efff);
+                }
+                c.text(dx + 10, 30, "换一批", 0, BLUE);
+                self.hits.push(Hit(dx, 10, 68, 40, Act::Shuffle));
+            } else if !self.notes.is_empty() {
+                c.text(dx, 30, "已显示全部笔记", 1, GRAY);
+            }
         }
         if !self.view.starts_with('@') {
             c.poly(dx, 28, &[(0, 0), (4, 4), (8, 0)], GRAY, false);
@@ -565,8 +550,14 @@ impl App {
     pub unsafe fn draw(&mut self, c: &Canvas, w: i32, h: i32) {
         self.hits.clear();
         c.rect(0, 0, w, h, 0, BG);
-        self.left = (w * 24 / 100).clamp(234, 380);
-        self.sidebar(c, w, h);
+        self.left = if self.collapsed {
+            16
+        } else {
+            (w * 24 / 100).clamp(234, 380)
+        };
+        if !self.collapsed {
+            self.sidebar(c, w, h);
+        }
         let x = self.left;
         let right = w - (w * 105 / 10000).max(15);
         let cw = right - x;
@@ -631,8 +622,8 @@ impl App {
                 start + 65,
                 if !self.searching && self.count == 0 && self.view == "@all" {
                     "写下第一条笔记，Enter 保存 · Shift + Enter 换行"
-                } else if !self.searching && matches!(self.view.as_str(), "@daily" | "@rand") {
-                    "暂无可回顾的旧笔记，明天再来看看"
+                } else if !self.searching && self.view == "@rand" {
+                    "暂无可漫步的笔记"
                 } else {
                     "没有符合条件的笔记"
                 },
@@ -699,8 +690,18 @@ impl App {
                         15,
                         15,
                         4,
-                        if checked { GREEN } else { 0xeeeeee },
+                        if checked || self.hover == Some(Act::Select(id)) {
+                            GREEN
+                        } else {
+                            0xeeeeee
+                        },
                     );
+                    if checked {
+                        c.poly(tx, y + 18, &[(3, 8), (6, 11), (12, 5)], WHITE, false);
+                    }
+                    if !checked && self.hover == Some(Act::Select(id)) {
+                        c.rect(tx + 1, y + 19, 13, 13, 3, WHITE);
+                    }
                     tx += 24;
                 }
                 c.text(
@@ -760,6 +761,25 @@ impl App {
                 2,
                 0xe7e7e7,
             )
+        }
+        if self.hover == Some(Act::Sidebar) {
+            let x = if self.collapsed {
+                self.left
+            } else {
+                self.left - 112
+            };
+            c.rect(x, 47, 136, 28, 6, INK);
+            c.text(
+                x + 9,
+                61,
+                if self.collapsed {
+                    "展开侧栏   Ctrl+\\"
+                } else {
+                    "隐藏侧栏   Ctrl+\\"
+                },
+                1,
+                WHITE,
+            );
         }
         if let Some(id) = self.zoom.clone().as_ref() {
             self.ensure_pic(id);

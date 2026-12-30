@@ -295,7 +295,7 @@ fn previews() -> anyhow::Result<()> {
                     c.text(
                         point.x,
                         30,
-                        if search { "散步" } else { "Ctrl+K" },
+                        if search { "散步" } else { "搜索" },
                         0,
                         if search { INK } else { GRAY },
                     );
@@ -355,7 +355,8 @@ fn rich_edit_styles_and_undo() -> anyhow::Result<()> {
             assert_eq!(color(i), rgb(INK), "index {i}");
         }
         let para = doc.Range(0, 1)?.GetPara()?;
-        assert_eq!(para.GetLineSpacing()?, 19.5);
+        assert_eq!(doc.Range(3, 4)?.GetFont()?.GetSize()?, 10.5);
+        assert_eq!(para.GetLineSpacingRule()?, 5);
         assert_eq!(para.GetSpaceAfter()?, 3.75);
         input::replace(e, 3, 4, "");
         rich::style(e);
@@ -374,47 +375,96 @@ fn rich_edit_styles_and_undo() -> anyhow::Result<()> {
 }
 
 #[test]
-fn review_navigation() -> anyhow::Result<()> {
-    let dir = fixture("回顾");
+fn walk_navigation() -> anyhow::Result<()> {
+    let dir = fixture("漫步");
     unsafe {
         let w = host();
         let mut app = App::init(w, Library::open(&dir)?);
-        for i in 0..17 {
-            app.lib.db.save(0, &format!("旧笔记{i}"), "")?;
+        for i in 0..11 {
+            app.lib.db.save(0, &format!("样本{i}"), "")?;
         }
-        app.lib
-            .db
-            .0
-            .execute("UPDATE notes SET created=1000 WHERE id<=16", [])?;
-        app.lib
-            .db
-            .0
-            .execute("UPDATE notes SET trash=1 WHERE id=16", [])?;
-        let go = |a: &mut App, v: &str| {
-            a.act(Act::Go(v.into()), false, false);
-            assert_eq!(a.scroll, 0);
-            a.notes.iter().map(|n| n.id).collect::<Vec<_>>()
-        };
-        let daily = go(&mut app, "@daily");
-        assert_eq!(daily.len(), 5);
-        assert_eq!(daily, go(&mut app, "@daily"));
-        let mut prev = go(&mut app, "@rand");
-        for i in 0..10 {
-            if i == 5 {
-                assert_eq!(daily, go(&mut app, "@daily"));
-            }
-            let next = go(&mut app, "@rand");
-            assert_eq!(next.len(), 5);
-            assert!(next.iter().all(|id| *id <= 15 && !prev.contains(id)));
-            prev = next;
+        app.lib.db.0.execute_batch("UPDATE notes SET created=created-86400000 WHERE id=1; UPDATE notes SET trash=1 WHERE id=11;")?;
+        app.index();
+        let ids = |a: &App| a.notes.iter().map(|n| n.id).collect::<BTreeSet<_>>();
+        app.act(Act::Go("@rand".into()), false, false);
+        for _ in 0..10 {
+            let before = ids(&app);
+            assert_eq!(before.len(), 5);
+            app.act(Act::Shuffle, false, false);
+            let after = ids(&app);
+            assert_eq!(
+                before.union(&after).copied().collect::<BTreeSet<_>>(),
+                (1..=10).collect()
+            );
+            assert!(before.is_disjoint(&after));
         }
+        app.act(Act::Go("@all".into()), false, false);
+        app.previous_batch.clear();
         app.lib
             .db
             .0
-            .execute("UPDATE notes SET trash=1 WHERE id>3", [])?;
-        assert_eq!(go(&mut app, "@rand").len(), 3);
+            .execute("UPDATE notes SET trash=1 WHERE id>7", [])?;
+        app.act(Act::Go("@rand".into()), false, false);
+        let before = ids(&app);
+        app.act(Act::Shuffle, false, false);
+        assert_eq!(app.notes.len(), 2);
+        assert!(before.is_disjoint(&ids(&app)));
+        app.act(Act::Shuffle, false, false);
+        assert_eq!(ids(&app), before);
+        set(app.search, "样本");
+        app.search_now();
+        assert_eq!(app.total, 7);
+        assert_eq!(app.notes.len(), 7);
         app.lib.db.0.execute("UPDATE notes SET trash=1", [])?;
-        assert!(go(&mut app, "@daily").is_empty());
+        app.act(Act::Go("@rand".into()), false, false);
+        assert!(app.notes.is_empty());
+        DestroyWindow(w);
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn sidebar_and_small_walk() -> anyhow::Result<()> {
+    let dir = fixture("侧栏");
+    unsafe {
+        let w = host();
+        let mut app = App::init(w, Library::open(&dir)?);
+        for i in 0..4 {
+            app.lib.db.save(0, &format!("今天{i}"), "")?;
+        }
+        app.index();
+        app.refresh();
+        set(app.editor, "#测试 内容");
+        let dc = CreateCompatibleDC(null_mut());
+        let bmp = CreateBitmap(1180, 780, 1, 32, null());
+        let old = SelectObject(dc, bmp);
+        let fonts = Fonts::new(96);
+        let c = Canvas {
+            dc,
+            d: 96,
+            f: fonts.handles.clone(),
+        };
+        for collapsed in [false, true] {
+            app.draw(&c, 1180, 780);
+            assert_eq!(app.collapsed, collapsed);
+            assert_eq!(
+                app.hits.iter().any(|h| h.4 == Act::Go("@rand".into())),
+                !collapsed
+            );
+            let Hit(x, y, _, _, _) = *app.hits.iter().find(|h| h.4 == Act::Sidebar).unwrap();
+            let hit = app.hit(x + 10, y + 10).unwrap();
+            assert_eq!(hit, Act::Sidebar);
+            app.act(hit, false, false);
+            assert_eq!(read(app.editor), "#测试 内容");
+        }
+        app.act(Act::Go("@rand".into()), false, false);
+        app.draw(&c, 1180, 780);
+        assert_eq!(app.notes.len(), 4);
+        assert!(!app.hits.iter().any(|h| h.4 == Act::Shuffle));
+        SelectObject(dc, old);
+        DeleteObject(bmp);
+        DeleteDC(dc);
         DestroyWindow(w);
     }
     std::fs::remove_dir_all(dir)?;

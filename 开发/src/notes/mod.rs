@@ -70,7 +70,6 @@ pub enum View {
     All,
     Tag(String),
     Day(String),
-    Daily,
     Random(i64),
     Trash,
 }
@@ -80,7 +79,6 @@ impl View {
             Self::All => "全部笔记".into(),
             Self::Tag(t) => t.replace('/', "  /  "),
             Self::Day(d) => d.clone(),
-            Self::Daily => "每日回顾".into(),
             Self::Random(_) => "随机漫步".into(),
             Self::Trash => "回收站".into(),
         }

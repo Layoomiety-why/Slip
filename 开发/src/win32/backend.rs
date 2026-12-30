@@ -82,7 +82,6 @@ impl App {
     pub fn current_view(&self) -> View {
         match self.view.as_str() {
             "@all" => View::All,
-            "@daily" => View::Daily,
             "@rand" => View::Random(self.random.max(1)),
             "@trash" => View::Trash,
             v if v.starts_with('@') => View::Day(v[1..].to_owned()),
@@ -118,24 +117,6 @@ impl App {
     pub unsafe fn load(&mut self, append: bool) {
         let q = self.query();
         if !append {
-            KillTimer(self.win, 86);
-            if self.view == "@daily" {
-                // Only the visible daily page needs a one-shot local midnight refresh.
-                let now = Local::now();
-                if let Some(next) = now
-                    .date_naive()
-                    .succ_opt()
-                    .and_then(|d| d.and_hms_opt(0, 0, 0))
-                    .and_then(|t| t.and_local_timezone(Local).earliest())
-                {
-                    SetTimer(
-                        self.win,
-                        86,
-                        (next - now).num_milliseconds().max(1) as u32 + 100,
-                        None,
-                    );
-                }
-            }
             self.searching = !q.search.trim().is_empty();
             self.words = q
                 .search
@@ -149,7 +130,7 @@ impl App {
                 0
             };
         }
-        let limit = if !self.searching && matches!(q.view, View::Daily | View::Random(_)) {
+        let limit = if !self.searching && matches!(q.view, View::Random(_)) {
             5
         } else {
             20
@@ -167,7 +148,12 @@ impl App {
         if let Some(mut rows) = ok(self.lib.db.list(&q, fetch, offset as _)) {
             self.more = limit == 20 && rows.len() > 20;
             if avoid {
-                rows.sort_by_key(|n| self.previous_batch.contains(&(n.id as usize)));
+                if rows
+                    .iter()
+                    .any(|n| !self.previous_batch.contains(&(n.id as usize)))
+                {
+                    rows.retain(|n| !self.previous_batch.contains(&(n.id as usize)));
+                }
             }
             rows.truncate(limit as usize);
             if !append {

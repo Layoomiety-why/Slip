@@ -158,27 +158,24 @@ impl Store {
             days,
         })
     }
-    fn select(q: &Query) -> (String, Vec<rusqlite::types::Value>, &'static str) {
+    fn select(q: &Query) -> (String, Vec<rusqlite::types::Value>, &'static str, i64) {
         let day = if let View::Day(d) = &q.view {
             d.as_str()
         } else {
             ""
         };
         let seed = match q.view {
-            View::Daily => i64::from(chrono::Datelike::num_days_from_ce(
-                &Local::now().date_naive(),
-            )),
             View::Random(seed) => seed,
             _ => 0,
         };
         let order = if seed != 0 {
-            "review_rank(id,?8)"
+            "review_rank(id,?)"
         } else if q.oldest {
             "created,id"
         } else {
             "pin DESC,created DESC,id DESC"
         };
-        let mut sql=" FROM notes WHERE trash=? AND created>=? AND (?='' OR id IN (SELECT note FROM tags WHERE tag=?)) AND (?='' OR date(created/1000,'unixepoch','localtime')=?) AND (?=0 OR instr(body,'](slip:')>0) AND (?=0 OR created < strftime('%s','now','localtime','start of day','utc')*1000)".to_string();
+        let mut sql=" FROM notes WHERE trash=? AND created>=? AND (?='' OR id IN (SELECT note FROM tags WHERE tag=?)) AND (?='' OR date(created/1000,'unixepoch','localtime')=?) AND (?=0 OR instr(body,'](slip:')>0)".to_string();
         let mut args: Vec<rusqlite::types::Value> = vec![
             (q.view == View::Trash).into(),
             q.since.into(),
@@ -187,7 +184,6 @@ impl Store {
             day.to_string().into(),
             day.to_string().into(),
             q.photos.into(),
-            seed.into(),
         ];
         for word in q.search.split_whitespace() {
             if let Some(tag) = word.strip_prefix('#').filter(|t| !t.is_empty()) {
@@ -202,10 +198,10 @@ impl Store {
                 args.push(word.to_ascii_lowercase().into());
             }
         }
-        (sql, args, order)
+        (sql, args, order, seed)
     }
     pub fn matches(&self, q: &Query) -> Result<usize> {
-        let (sql, args, _) = Self::select(q);
+        let (sql, args, _, _) = Self::select(q);
         Ok(self.0.query_row(
             &format!("SELECT count(*){sql}"),
             rusqlite::params_from_iter(args),
@@ -213,7 +209,10 @@ impl Store {
         )?)
     }
     pub fn list(&self, q: &Query, limit: i64, offset: i64) -> Result<Vec<Note>> {
-        let (sql, mut args, order) = Self::select(q);
+        let (sql, mut args, order, seed) = Self::select(q);
+        if seed != 0 {
+            args.push(seed.into());
+        }
         args.extend([rusqlite::types::Value::from(limit), offset.into()]);
         let sql = format!("SELECT id,body,created,pin{sql} ORDER BY {order} LIMIT ? OFFSET ?");
         let mut stmt = self.0.prepare_cached(&sql)?;

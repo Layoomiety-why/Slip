@@ -48,8 +48,16 @@ pub unsafe fn style(e: HWND) {
 }
 unsafe fn apply(doc: &ITextDocument, s: &str) -> windows::core::Result<()> {
     let all = doc.Range(0, s.encode_utf16().count() as i32)?;
+    let font = all.GetFont()?;
+    let name = windows::core::BSTR::from("Microsoft YaHei UI");
+    if font.GetName()? != name {
+        font.SetName(&name)?;
+    }
+    if font.GetSize()? != 10.5 {
+        font.SetSize(10.5)?;
+    }
     let para = all.GetPara()?;
-    para.SetLineSpacing(tomLineSpaceExactly.0, 19.5)?;
+    para.SetLineSpacing(tomLineSpaceMultiple.0, 1.25)?;
     para.SetSpaceAfter(3.75)?;
     let mut skip = 0;
     let (mut byte, mut pos) = (0, 0);
@@ -87,4 +95,32 @@ unsafe fn color(doc: &ITextDocument, a: i32, b: i32, c: u32) -> windows::core::R
         f.SetForeColor(rgb(c) as i32)?;
     }
     Ok(())
+}
+
+// Keep the system caret and its blink settings. RichEdit sometimes includes
+// paragraph leading in its caret rectangle, especially after loading a card.
+pub unsafe fn fit_caret(e: HWND) {
+    if GetFocus() != e {
+        return;
+    }
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as _,
+        ..std::mem::zeroed()
+    };
+    if GetGUIThreadInfo(0, &mut info) == 0
+        || info.hwndCaret != e
+        || info.flags & GUI_CARETBLINKING == 0
+    {
+        return;
+    }
+    let r = info.rcCaret;
+    let height = px(14, GetDpiForWindow(e) as _);
+    let extra = r.bottom - r.top - height;
+    if extra > 1
+        && !input::composing(e)
+        && CreateCaret(e, null_mut(), (r.right - r.left).max(1), height) != 0
+    {
+        SetCaretPos(r.left, r.top + extra / 2);
+        ShowCaret(e);
+    }
 }
