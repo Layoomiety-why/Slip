@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'">
+<title>轻笺 · Slip</title>
+<link rel="stylesheet" href="ui.css">
+<script defer src="markdown-it.min.js"></script>
+<script defer src="demo.js"></script>
+<script defer src="ui.js"></script>
+</head>
+<body>
+<aside>
+  <h1>轻笺 <span>Slip</span></h1>
+  <section id="stats"></section>
+  <section id="calendar"></section>
+  <nav id="nav"></nav>
+  <div id="tree"></div>
+</aside>
+<main>
+  <header>
+    <div id="crumb"></div>
+    <div id="search"><span></span><input type="search" placeholder="Ctrl+K" aria-label="搜索笔记"><button id="filter" title="筛选"></button></div>
+  </header>
+  <div id="filters" hidden></div>
+  <section id="compose"></section>
+  <section id="list"></section>
+</main>
+<div id="popup" hidden></div>
+<div id="batch" hidden></div>
+<div role="status" id="toast" hidden></div>
+<dialog id="viewer" aria-label="大图预览"><img alt="预览"><button title="关闭">×</button></dialog>
+</body></html>
