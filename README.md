@@ -11,6 +11,8 @@
 
 [白天模式](docs/light.png) · [夜晚模式](docs/dark.png)　截图中的笔记均为演示数据。
 
+另有[实验性 macOS 移植版](开发/macOS/README.md)，目前需在 Mac 上自行构建。下文介绍 Windows 版。
+
 ## 开始使用
 
 1. 在 [Releases](https://github.com/Layoomiety-why/Slip/releases/latest) 下载 `Slip-windows-x64.exe`，放到固定目录，双击运行。已在 Windows 11 x64 上测试。
