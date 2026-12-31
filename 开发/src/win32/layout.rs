@@ -95,13 +95,6 @@ impl App {
         self.hits.push(Hit(r - 60, y + 14, 30, 31, Act::Library));
         c.rect(l + 41, y + 22, 29, 16, 3, 0xa2a2a2);
         c.text(l + 46, y + 30, "Slip", 4, WHITE);
-        c.text(
-            l + 77,
-            y + 30,
-            concat!("v", env!("CARGO_PKG_VERSION")),
-            4,
-            GRAY,
-        );
         for (i, (n, cap)) in [
             (self.count as i64, "笔记"),
             (self.tags.len() as i64, "标签"),
@@ -392,7 +385,7 @@ impl App {
             20,
             if self.searching { 179 } else { 206 },
             21,
-            self.zoom.is_none(),
+            self.zoom.is_none() && !self.settings.open,
         );
     }
     unsafe fn compose(&mut self, c: &Canvas, x: i32, y: i32, w: i32, h: i32) -> i32 {
@@ -431,8 +424,17 @@ impl App {
             y + 19,
             w - 35,
             ht,
-            self.zoom.is_none(),
+            self.zoom.is_none() && !self.settings.open,
         );
+        // RichEdit scrolls before the parent grows for a new line. Reset that
+        // transient offset only while the entire draft fits the expanded box.
+        if ht < h / 3 {
+            use windows_sys::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_LINESCROLL};
+            let first = SendMessageW(self.editor, EM_GETFIRSTVISIBLELINE, 0, 0);
+            if first > 0 {
+                SendMessageW(self.editor, EM_LINESCROLL, 0, -first);
+            }
+        }
         if photo {
             for tail in s.split("](slip:").skip(1) {
                 if let Some((id, _)) = tail.split_once(')') {
@@ -617,6 +619,7 @@ impl App {
                 hit.3 = hit.3.min(h - 66 - hit.1);
             }
             self.theme_switch(c, h);
+            self.gear(c, h);
         }
         let x = self.left;
         let right = w - (w * 105 / 10000).max(15);
@@ -840,6 +843,9 @@ impl App {
                 1,
                 WHITE,
             );
+        }
+        if self.settings.open {
+            self.about(c, w, h);
         }
         if let Some(id) = self.zoom.clone().as_ref() {
             self.ensure_pic(id);

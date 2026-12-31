@@ -7,10 +7,12 @@ mod notes;
 mod picker;
 mod probe;
 mod rich;
+mod settings;
 #[path = "../storage/mod.rs"]
 mod storage;
 #[path = "../transfer/mod.rs"]
 mod transfer;
+mod update;
 use backend::{alert, ok, stamp, Library};
 use probe::{probe, run_config};
 mod layout;
@@ -67,6 +69,9 @@ unsafe fn set(e: HWND, s: &str) {
 }
 #[derive(Clone, Debug, PartialEq)]
 enum Act {
+    Settings,
+    Update,
+    Website(bool),
     Go(String),
     Theme(bool),
     Sidebar,
@@ -138,6 +143,7 @@ struct App {
     benchmark: bool,
     picker: picker::Picker,
     previous_batch: Vec<usize>,
+    settings: update::Settings,
     skip_release: bool,
 }
 impl App {
@@ -230,6 +236,7 @@ impl App {
             benchmark: false,
             picker: Default::default(),
             previous_batch: vec![],
+            settings: Default::default(),
             skip_release: false,
         };
         app.reset();
@@ -515,6 +522,30 @@ impl App {
                 set(self.editor, &src);
             }
 
+            Act::Settings => {
+                if self.settings.open {
+                    self.settings.close(self.win);
+                    self.focus_editor();
+                } else {
+                    self.picker.hide();
+                    SetFocus(self.win);
+                    self.settings.open = true;
+                }
+                self.hits.clear();
+                redraw(self.win);
+            }
+            Act::Website(log) => {
+                let url = format!("{}{}", update::REPO, if log { "/releases" } else { "" });
+                windows_sys::Win32::UI::Shell::ShellExecuteW(
+                    self.win,
+                    wide("open").as_ptr(),
+                    wide(&url).as_ptr(),
+                    null(),
+                    null(),
+                    SW_SHOWNORMAL,
+                );
+            }
+            Act::Update => self.settings.start(self.win),
             Act::Library => {
                 self.library_menu();
             }
@@ -562,9 +593,12 @@ impl App {
                 Act::Go(_) | Act::Fold(_) if *x < self.left => (0, *y - 2, self.left, *y + h + 2),
                 Act::Sidebar => (*x - 72, *y - 2, *x + 142, 78),
                 Act::Select(_) => (*x, *y, *x + 40, *y + h),
-                Act::Save | Act::Shuffle | Act::Theme(_) => {
-                    (*x - 2, *y - 2, *x + w + 2, *y + h + 2)
-                }
+                Act::Settings
+                | Act::Update
+                | Act::Website(_)
+                | Act::Save
+                | Act::Shuffle
+                | Act::Theme(_) => (*x - 2, *y - 2, *x + w + 2, *y + h + 2),
                 _ => continue,
             };
             let rect = RECT {
@@ -627,7 +661,7 @@ unsafe extern "system" fn hint_proc(
         SetTextColor(dc, rgb(if editor { GRAY } else { 0xaaaaaa }));
         if editor {
             r.left += px(2, GetDpiForWindow(w) as _);
-            r.bottom = px(26, GetDpiForWindow(w) as _);
+            r.bottom = 2 * rich::first_center(w);
         }
         DrawTextW(
             dc,
@@ -828,6 +862,7 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
             u.hover_at(h);
         }
         windows_sys::Win32::UI::Controls::WM_MOUSELEAVE => u.hover_at(None),
+        WM_MOUSEWHEEL if u.settings.open => return Some(0),
         WM_MOUSEWHEEL => {
             let (x, _) = point(w, b, true);
             let diff = (a >> 16) as i16 as i32;
@@ -888,6 +923,7 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
                 DestroyWindow(w);
             }
         }
+        WM_TIMER if a == 87 => u.poll_update(),
         WM_TIMER => {
             if a == 86 {
                 if u.theme_progress() >= 1.0 {
@@ -1009,6 +1045,12 @@ unsafe extern "system" fn wnd(w: HWND, msg: u32, a: usize, b: isize) -> isize {
 unsafe fn key(u: &mut App, msg: &MSG) -> bool {
     let ctrl = GetKeyState(VK_CONTROL as _) < 0;
     let k = msg.wParam as u16;
+    if u.settings.open {
+        if k == VK_ESCAPE {
+            u.act(Act::Settings, false, false);
+        }
+        return true;
+    }
     let e = GetFocus();
     let shift = GetKeyState(VK_SHIFT as _) < 0;
     if input::composing(e) || k == VK_PROCESSKEY {
@@ -1195,7 +1237,7 @@ fn main() {
         let w = CreateWindowExW(
             0,
             name.as_ptr(),
-            wide(concat!("轻笺 · Slip v", env!("CARGO_PKG_VERSION"))).as_ptr(),
+            wide("轻笺 · Slip").as_ptr(),
             style,
             (area.left + area.right - ww) / 2,
             (area.top + area.bottom - hh) / 2,
@@ -1245,6 +1287,7 @@ fn main() {
         transitions(0);
         UpdateWindow(w);
         SetFocus(editor);
+        update::ready();
         SetTimer(w, 84, 1, None);
         if config.measure {
             probe(w, editor, start);
@@ -1273,20 +1316,34 @@ fn main() {
                 && GetAncestor(msg.hwnd, GA_ROOT) == w
                 && UI.with(|cell| key(cell.borrow_mut().as_mut().unwrap(), &msg))
             {
+                rich::fit_caret(editor);
                 continue;
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             if matches!(
                 msg.message,
-                WM_PAINT | WM_CHAR | WM_KEYUP | WM_KEYDOWN | WM_LBUTTONUP | WM_IME_ENDCOMPOSITION
+                WM_PAINT
+                    | WM_CHAR
+                    | WM_KEYUP
+                    | WM_KEYDOWN
+                    | WM_LBUTTONUP
+                    | WM_LBUTTONDOWN
+                    | WM_IME_ENDCOMPOSITION
+                    | WM_SETFOCUS
+                    | WM_TIMER
+                    | WM_PASTE
+                    | WM_IME_COMPOSITION
             ) || msg.message == WM_APP + 2
             {
                 rich::fit_caret(editor);
             }
         }
-        UI.with(|cell| {
-            cell.borrow_mut().take();
-        });
+        let restart = UI.with(|cell| cell.borrow_mut().take().and_then(|u| u.settings.restart));
+        if let Some(r) = restart {
+            if let Err(e) = r.restart() {
+                alert(e);
+            }
+        }
     }
 }

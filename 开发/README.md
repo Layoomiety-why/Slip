@@ -35,3 +35,15 @@ cargo build --release --locked
 - 输入 # 后用方向键、鼠标或滚轮选标签，Tab 或 Enter 确认，Esc 关闭。输入新标签后空格结束。输入井号和空格表示标题。
 - 搜索空格分开的多个词，#标签可精确限定标签，父标签包含子级。在搜索结果页的「筛选」菜单选自定义日期后直接编辑搜索框中的 YYYY-MM-DD..YYYY-MM-DD。取消搜索用 Esc 或 ×。
 - 构建图标资源使用 GNU windres，图标源在 assets/icons.ps1。install-local.py 仅供本机首次安装，依赖 pywin32 和已关闭的旧版轻笺库，遇到已有目标会停止。升级只更换程序并保留数据目录配置。
+
+## 发布更新
+
+同步 main 只会更新源码。每次发版还需单独创建 GitHub Release，标签使用 v 加三段版本号。先核对 Cargo.toml、Cargo.lock、assets/app.rc 与编译结果的版本。用通过测试的发布构建执行以下签名命令，示例版本为 v0.4.0。
+
+```powershell
+python sign_release.py v0.4.0 "$env:CARGO_TARGET_DIR\release\slip-win32.exe" "$env:CARGO_TARGET_DIR\release\Slip-windows-x64.exe.sig"
+```
+
+签名脚本需要 pywin32 和 cryptography。私钥由发布者的 Windows 用户通过 DPAPI 保护，保存在仓库外的 %LOCALAPPDATA%\SlipBuild\release-key.dpapi。保留该用户的密钥和恢复条件，勿重新初始化。应用使用 assets/update.pub 验证 Ed25519 签名，签名内容依次为 ASCII 的 Slip-windows-x64、零字节、版本标签、零字节和 EXE 原文。
+
+在草稿 Release 中上传 Slip-windows-x64.exe 和 Slip-windows-x64.exe.sig。核对提交、文件名、大小和 SHA-256 后发布为最新正式版。再次检查 latest 接口和两个附件，确认应用可验证下载内容。

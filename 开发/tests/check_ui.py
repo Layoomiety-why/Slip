@@ -140,10 +140,12 @@ def compare(exe, sample):
                 gui.PostMessage(ui.editor, 258, ord(ch), 1)
                 time.sleep(.045)
             time.sleep(.15)
+            check_caret(ui)
             new = ui.editor_box()
             top = gui.GetWindowRect(ui.editor)[1]
             ui.click(ui.left+50, 239, True)
             assert gui.GetWindowRect(ui.editor)[1] > top, "Card editing did not open"
+            check_caret(ui)
             editing = ui.editor_box()
             print(f"{ui.d*100:g}% {sample!r} body={body}, new={new}, editing={editing}", flush=True)
             return all(abs(a-b) <= 1 for pair in (new, editing) for a,b in zip(body, pair))
@@ -164,7 +166,13 @@ DEMO = [
 
 def library_menu(ui, out, name):
     ui.click(ui.left-65, 30)
-    popup = gui.GetWindow(ui.w, 6)  # GW_ENABLEDPOPUP
+    owned = []
+    def collect(w, _):
+        if gui.GetWindow(w, 4) == ui.w and gui.GetClassName(w) == "SlipCardActions":
+            owned.append(w)
+    gui.EnumWindows(collect, None)
+    assert owned, "Library menu missing"
+    popup = owned[0]
     assert popup != ui.w and gui.GetClassName(popup) == "SlipCardActions"
     assert gui.GetClientRect(popup)[2:] == (ui.px(212), ui.px(164))
     gui.SendMessage(popup, 256, 40, 0)  # Down
@@ -181,6 +189,36 @@ def library_menu(ui, out, name):
     assert not gui.IsWindow(popup)
 
 
+def check_caret(ui, first=True):
+    class Info(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_uint), ("flags", ctypes.c_uint),
+                    ("handles", ctypes.c_void_p * 6), ("rect", ctypes.c_long * 4)]
+    info = Info()
+    info.size = ctypes.sizeof(info)
+    thread = win32process.GetWindowThreadProcessId(ui.w)[0]
+    for _ in range(20):
+        time.sleep(.03)
+        assert user.GetGUIThreadInfo(thread, ctypes.byref(info))
+        if info.handles[5] == ui.editor and info.flags & 1:
+            break
+    assert info.handles[5] == ui.editor
+    _, top, _, bottom = info.rect
+    assert bottom-top == int(ui.d*19+.5) and info.rect[2]-info.rect[0] == int(ui.d*2+.5), list(info.rect)
+    if first:
+        assert abs(top+bottom-2*ui.px(13)) <= 2, list(info.rect)
+    else:
+        assert top > ui.px(26), list(info.rect)
+
+
+def check_settings(ui):
+    ui.click(32, ui.height-36)
+    assert not gui.IsWindowVisible(ui.editor) and not gui.IsWindowVisible(ui.search)
+    gui.PostMessage(ui.w, 256, 27, 1)
+    time.sleep(.25)
+    assert gui.IsWindowVisible(ui.editor)
+    check_caret(ui)
+
+
 def check_hint(ui):
     # Ignore the blinking caret and the first typed glyph.
     def hint_visible():
@@ -189,9 +227,17 @@ def check_hint(ui):
         low, high = area.getextrema()
         return high - low > 65
 
+    check_settings(ui)
     assert gui.SendMessage(ui.editor, 14, 0, 0) == 0 and hint_visible()
+    for _ in range(25):
+        if (0, 201, 119) in capture(ui.editor).crop((0, 0, ui.px(2), ui.px(26))).getdata():
+            break
+        time.sleep(.05)
+    else:
+        raise AssertionError("No green caret")
     gui.PostMessage(ui.editor, 258, ord("测"), 1)
     assert not hint_visible()
+    check_caret(ui)
     gui.PostMessage(ui.editor, 256, 8, 1)
     gui.PostMessage(ui.editor, 257, 8, 1)
     assert hint_visible() and gui.SendMessage(ui.editor, 14, 0, 0) == 0
@@ -239,6 +285,7 @@ def themes(exe, out):
                     image.save(out / f"{name}.png")
         with launch(exe, root) as ui:
             assert ui.image().getpixel((1, 1))[0] < 65
+            check_settings(ui)
             night_box = ui.editor_box()
             ui.click(ui.left-34, ui.height-36)
             assert ui.editor_box() == night_box, "Draft text changed after switching"

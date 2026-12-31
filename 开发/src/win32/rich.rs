@@ -57,7 +57,7 @@ pub unsafe fn document(e: HWND) -> Option<ITextDocument> {
 pub unsafe fn height(e: HWND, h: i32, s: &str) -> i32 {
     let lines = SendMessageW(e, EM_GETLINECOUNT, 0, 0) as i32;
     let paragraphs = s.matches('\n').count() as i32;
-    (lines * 26 + paragraphs * 5 + 10).clamp(52, (h / 3).max(52))
+    (lines * 29 + paragraphs * 5 + 10).clamp(52, (h / 3).max(52))
 }
 pub unsafe fn style(e: HWND) {
     if input::composing(e) {
@@ -128,10 +128,60 @@ unsafe fn color(doc: &ITextDocument, a: i32, b: i32, c: u32) -> windows::core::R
     Ok(())
 }
 
-// Keep the system caret and its blink settings. RichEdit sometimes includes
-// paragraph leading in its caret rectangle, especially after loading a card.
+// CreateCaret XORs its bitmap with the editor background. The bitmap must
+// remain alive until the caret is replaced. Keep one per UI thread.
+#[derive(Default)]
+struct CaretBitmap {
+    image: HBITMAP,
+    color: u32,
+    width: i32,
+    height: i32,
+}
+impl Drop for CaretBitmap {
+    fn drop(&mut self) {
+        if !self.image.is_null() {
+            unsafe {
+                DeleteObject(self.image);
+            }
+        }
+    }
+}
+thread_local! {static CARET:RefCell<CaretBitmap>=RefCell::new(CaretBitmap::default());}
+impl CaretBitmap {
+    unsafe fn make(e: HWND, width: i32, height: i32, color: u32) -> Self {
+        let dc = GetDC(e);
+        let mem = CreateCompatibleDC(dc);
+        let image = CreateCompatibleBitmap(dc, width, height);
+        let old = SelectObject(mem, image);
+        SetDCBrushColor(mem, color);
+        FillRect(
+            mem,
+            &RECT {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            },
+            GetStockObject(DC_BRUSH) as _,
+        );
+        SelectObject(mem, old);
+        DeleteDC(mem);
+        ReleaseDC(e, dc);
+        Self {
+            image,
+            color,
+            width,
+            height,
+        }
+    }
+}
+// RichEdit may include leading in the caret, or recreate it at native height.
+// Anchor both the hint and the caret to the line, never to the last adjusted caret.
+pub unsafe fn first_center(e: HWND) -> i32 {
+    px(13, GetDpiForWindow(e) as _)
+}
 pub unsafe fn fit_caret(e: HWND) {
-    if GetFocus() != e {
+    if GetFocus() != e || input::composing(e) {
         return;
     }
     let mut info = GUITHREADINFO {
@@ -144,14 +194,34 @@ pub unsafe fn fit_caret(e: HWND) {
     {
         return;
     }
-    let r = info.rcCaret;
-    let height = px(14, GetDpiForWindow(e) as _);
-    let extra = r.bottom - r.top - height;
-    if extra > 1
-        && !input::composing(e)
-        && CreateCaret(e, null_mut(), (r.right - r.left).max(1), height) != 0
-    {
-        SetCaretPos(r.left, r.top + extra / 2);
-        ShowCaret(e);
+    let mut sel = CHARRANGE::default();
+    SendMessageW(e, EM_EXGETSEL, 0, &mut sel as *mut _ as _);
+    if sel.cpMin != sel.cpMax {
+        return;
     }
+    let mut pt = POINT { x: 0, y: 0 };
+    // EM_POSFROMCHAR for RichEdit 3.0+ takes a POINTL and a UTF-16 offset.
+    SendMessageW(e, WM_USER + 38, &mut pt as *mut _ as _, sel.cpMin as _);
+    let r = info.rcCaret;
+    let dpi = GetDpiForWindow(e) as i32;
+    let (width, height) = (px(2, dpi), px(19, dpi));
+    let top = pt.y + first_center(e) - height / 2;
+    let color = rgb(PAPER) ^ rgb(0x00c977);
+    CARET.with(|cache| {
+        let mut bitmap = cache.borrow_mut();
+        let changed = (bitmap.width, bitmap.height, bitmap.color) != (width, height, color);
+        if changed || r.bottom - r.top != height || r.right - r.left != width {
+            let next = changed.then(|| CaretBitmap::make(e, width, height, color));
+            let handle = next.as_ref().unwrap_or(&bitmap).image;
+            if !handle.is_null() && CreateCaret(e, handle, width, height) != 0 {
+                if let Some(new) = next {
+                    *bitmap = new;
+                }
+                SetCaretPos(r.left, top);
+                ShowCaret(e);
+            }
+        } else if r.top != top {
+            SetCaretPos(r.left, top);
+        }
+    });
 }
