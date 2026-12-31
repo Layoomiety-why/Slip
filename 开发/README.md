@@ -49,3 +49,5 @@ python sign_release.py v0.4.0 "$env:CARGO_TARGET_DIR\release\slip-win32.exe" "$e
 签名脚本需要 pywin32 和 cryptography。私钥由发布者的 Windows 用户通过 DPAPI 保护，保存在仓库外的 %LOCALAPPDATA%\SlipBuild\release-key.dpapi。保留该用户的密钥和恢复条件，勿重新初始化。应用使用 assets/update.pub 验证 Ed25519 签名，签名内容依次为 ASCII 的 Slip-windows-x64、零字节、版本标签、零字节和 EXE 原文。
 
 在草稿 Release 中上传 Slip-windows-x64.exe 和 Slip-windows-x64.exe.sig。核对提交、文件名、大小和 SHA-256 后发布为最新正式版。再次检查 latest 接口和两个附件，确认应用可验证下载内容。
+
+更新请求使用 WinHTTP 自动跟随 Windows 系统代理。网络短暂中断时最多自动重试三次，支持同一次下载内续传。关闭设置会取消下载。GitHub API 限流时使用官方最新发布页检查版本。运行 python tests/check_scroll.py 路径时须在独立 Win32 桌面使用模拟笔记库。执行 cargo test --release --locked live_signed_download -- --ignored --nocapture 可单独验证 GitHub 正式附件中断续传和验签，不执行安装。

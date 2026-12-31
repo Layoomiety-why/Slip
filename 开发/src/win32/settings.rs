@@ -136,7 +136,16 @@ impl App {
             State::Checking => ("正在检查更新…".into(), ""),
             State::Latest => ("已是最新版本".into(), "重新检查"),
             State::Available(r) => (format!("发现新版本 {}", r.tag), "立即更新"),
-            State::Downloading(n) => (format!("正在下载  {n}%"), ""),
+            State::Downloading(0, 0) => ("正在连接下载服务器…".into(), ""),
+            State::Downloading(n, speed) => {
+                let rate = if *speed >= 1024 * 1024 {
+                    format!("{:.1} MB/s", *speed as f64 / 1048576.0)
+                } else {
+                    format!("{:.1} KB/s", *speed as f64 / 1024.0)
+                };
+                (format!("正在下载  {n}%   {rate}"), "")
+            }
+            State::Retrying(n) => (format!("连接中断，正在重试  {n}/3"), ""),
             State::Error(_) => ("更新失败".into(), "重试"),
             State::Verified(_) => ("正在安装…".into(), ""),
         };
@@ -149,7 +158,7 @@ impl App {
         }
         match &self.settings.state {
             State::Error(s) => centered(&s.chars().take(34).collect::<String>(), 406, 1, 0xff5050),
-            State::Downloading(_) => {
+            State::Downloading(..) | State::Retrying(_) => {
                 centered("下载完成后将自动重启，关闭设置可取消下载", 406, 1, GRAY)
             }
             State::Available(_) => centered("更新将保存草稿并自动重启轻笺", 406, 1, GRAY),

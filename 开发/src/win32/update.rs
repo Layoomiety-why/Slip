@@ -9,7 +9,8 @@ use std::{
     sync::mpsc::{self, Receiver, Sender},
     time::Duration,
 };
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+mod download;
+use download::Transfer;
 
 const API: &str = "https://api.github.com/repos/Layoomiety-why/Slip/releases/latest";
 pub const REPO: &str = "https://github.com/Layoomiety-why/Slip";
@@ -22,6 +23,11 @@ pub struct Release {
     pub tag: String,
     size: u64,
 }
+fn newer(tag: &str, current: &str) -> Result<bool> {
+    let v = Version::parse(tag.strip_prefix('v').context("版本格式错误")?)?;
+    ensure!(v.pre.is_empty() && v.build.is_empty(), "版本格式错误");
+    Ok(v > Version::parse(current)?)
+}
 fn parse(data: &[u8], current: &str) -> Result<Option<Release>> {
     let json: serde_json::Value = serde_json::from_slice(data)?;
     ensure!(
@@ -29,9 +35,7 @@ fn parse(data: &[u8], current: &str) -> Result<Option<Release>> {
         "没有正式版本"
     );
     let tag = json["tag_name"].as_str().context("缺少版本号")?;
-    let v = Version::parse(tag.strip_prefix('v').context("版本格式错误")?)?;
-    ensure!(v.pre.is_empty() && v.build.is_empty(), "版本格式错误");
-    if v <= Version::parse(current)? {
+    if !newer(tag, current)? {
         return Ok(None);
     }
     let assets = json["assets"].as_array().context("缺少安装文件")?;
@@ -52,45 +56,6 @@ fn parse(data: &[u8], current: &str) -> Result<Option<Release>> {
         size,
     }))
 }
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .https_only(true)
-        .timeout_global(Some(Duration::from_secs(120)))
-        .timeout_connect(Some(Duration::from_secs(12)))
-        .tls_config(
-            TlsConfig::builder()
-                .provider(TlsProvider::NativeTls)
-                .root_certs(RootCerts::PlatformVerifier)
-                .build(),
-        )
-        .user_agent(concat!("Slip/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into()
-}
-fn fetch(
-    client: &ureq::Agent,
-    url: &str,
-    max: u64,
-    mut tick: impl FnMut(u64) -> Result<()>,
-) -> Result<Vec<u8>> {
-    let mut response = client
-        .get(url)
-        .call()
-        .context("无法连接 GitHub，请检查网络")?;
-    let mut reader = response.body_mut().as_reader().take(max + 1);
-    let mut data = Vec::new();
-    let mut buf = [0u8; 32768];
-    loop {
-        let n = reader.read(&mut buf).context("下载中断，请重试")?;
-        if n == 0 {
-            break;
-        }
-        data.extend_from_slice(&buf[..n]);
-        ensure!(data.len() as u64 <= max, "文件大小异常");
-        tick(data.len() as u64)?;
-    }
-    Ok(data)
-}
 fn verify(tag: &str, data: &[u8], sig: &[u8]) -> Result<()> {
     let key = ed25519_dalek::VerifyingKey::from_bytes(include_bytes!("../../assets/update.pub"))?;
     let mut msg = format!("Slip-windows-x64\0{tag}\0").into_bytes();
@@ -103,7 +68,8 @@ pub enum State {
     Checking,
     Latest,
     Available(Release),
-    Downloading(u64),
+    Downloading(u64, u64),
+    Retrying(u32),
     Error(String),
     Verified(Vec<u8>),
 }
@@ -112,6 +78,7 @@ pub struct Settings {
     pub open: bool,
     pub state: State,
     rx: Option<Receiver<State>>,
+    last_progress: Option<Instant>,
     pub restart: Option<Replacement>,
 }
 impl Default for State {
@@ -120,25 +87,18 @@ impl Default for State {
     }
 }
 fn work(r: Option<Release>, tx: &Sender<State>) -> Result<State> {
-    let client = agent();
+    let transfer = Transfer::new(tx);
     if let Some(r) = r {
         let url = format!("{REPO}/releases/download/{}/{ASSET}", r.tag);
-        let sig = fetch(&client, &format!("{url}.sig"), 64, |_| Ok(()))?;
-        let mut last = 0;
-        let data = fetch(&client, &url, r.size, |n| {
-            let p = n * 100 / r.size;
-            if p != last {
-                tx.send(State::Downloading(p))?;
-                last = p
-            }
-            Ok(())
-        })?;
-        ensure!(data.len() as u64 == r.size, "下载不完整");
+        let sig = transfer.fetch(&format!("{url}.sig"), Some(64))?;
+        tx.send(State::Downloading(0, 0))?;
+        let data = transfer.fetch(&url, Some(r.size))?;
         verify(&r.tag, &data, &sig)?;
         Ok(State::Verified(data))
     } else {
-        let json = fetch(&client, API, 1024 * 1024, |_| Ok(()))?;
-        Ok(parse(&json, CURRENT)?.map_or(State::Latest, State::Available))
+        Ok(transfer
+            .latest(CURRENT)?
+            .map_or(State::Latest, State::Available))
     }
 }
 impl Settings {
@@ -152,7 +112,7 @@ impl Settings {
             None
         };
         self.state = if release.is_some() {
-            State::Downloading(0)
+            State::Downloading(0, 0)
         } else {
             State::Checking
         };
@@ -176,9 +136,24 @@ impl App {
     pub unsafe fn poll_update(&mut self) {
         let Some(rx) = &self.settings.rx else { return };
         let Some(state) = rx.try_iter().last() else {
+            if let State::Downloading(_, speed) = &mut self.settings.state {
+                if *speed > 0
+                    && self
+                        .settings
+                        .last_progress
+                        .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
+                {
+                    *speed = 0;
+                    redraw(self.win);
+                }
+            }
             return;
         };
-        if !matches!(state, State::Downloading(_)) {
+        self.settings.last_progress = Some(Instant::now());
+        if !matches!(
+            state,
+            State::Downloading(..) | State::Retrying(_) | State::Checking
+        ) {
             self.settings.rx = None;
             KillTimer(self.win, 87);
         }
