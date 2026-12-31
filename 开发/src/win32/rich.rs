@@ -188,7 +188,7 @@ pub unsafe fn fit_caret(e: HWND) {
         cbSize: std::mem::size_of::<GUITHREADINFO>() as _,
         ..std::mem::zeroed()
     };
-    if GetGUIThreadInfo(0, &mut info) == 0
+    if GetGUIThreadInfo(GetWindowThreadProcessId(e, null_mut()), &mut info) == 0
         || info.hwndCaret != e
         || info.flags & GUI_CARETBLINKING == 0
     {
