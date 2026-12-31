@@ -273,6 +273,51 @@ impl App {
         nav(self, y, "@trash", "回收站", 3);
         self.max_side = (y + 65 + self.side - h).max(0);
     }
+    unsafe fn theme_switch(&mut self, c: &Canvas, h: i32) {
+        let x = self.left - 122;
+        let y = h - 54;
+        c.rect(x, y, 102, 36, 12, if dark() { 0x343941 } else { 0xe9ebee });
+        for (night, label, xx) in [(false, "白天", x + 3), (true, "夜晚", x + 52)] {
+            let active = night == dark();
+            let hovered = self.hover == Some(Act::Theme(night));
+            if active || hovered {
+                c.rect(
+                    xx,
+                    y + 3,
+                    47,
+                    30,
+                    9,
+                    if active {
+                        if dark() {
+                            0x505764
+                        } else {
+                            WHITE
+                        }
+                    } else {
+                        if dark() {
+                            0x414752
+                        } else {
+                            0xf4f5f6
+                        }
+                    },
+                );
+            }
+            c.text(
+                xx + 10,
+                y + 18,
+                label,
+                0,
+                if active || hovered {
+                    INK
+                } else if dark() {
+                    0xb3bccb
+                } else {
+                    0x6b7079
+                },
+            );
+            self.hits.push(Hit(xx, y, 48, 36, Act::Theme(night)));
+        }
+    }
     unsafe fn header(&mut self, c: &Canvas, right: i32) {
         let bx = if self.collapsed {
             self.left
@@ -370,7 +415,7 @@ impl App {
         }
         let eh = ht + 60 + if photo { 62 } else { 0 };
         c.rect(x, y, w, eh, 12, 0xe2e2e2);
-        c.rect(x + 1, y + 1, w - 2, eh - 2, 11, WHITE);
+        c.rect(x + 1, y + 1, w - 2, eh - 2, 11, PAPER);
         locate(
             self.editor,
             c,
@@ -556,7 +601,14 @@ impl App {
             (w * 24 / 100).clamp(234, 380)
         };
         if !self.collapsed {
-            self.sidebar(c, w, h);
+            let clip = SaveDC(c.dc);
+            IntersectClipRect(c.dc, 0, 0, c.k(self.left), c.k(h - 66));
+            self.sidebar(c, w, h - 66);
+            RestoreDC(c.dc, clip);
+            for hit in &mut self.hits {
+                hit.3 = hit.3.min(h - 66 - hit.1);
+            }
+            self.theme_switch(c, h);
         }
         let x = self.left;
         let right = w - (w * 105 / 10000).max(15);
@@ -573,7 +625,7 @@ impl App {
             && (!self.view.starts_with('@') || self.view == "@all")
         {
             c.rect(x, 60, cw, 99, 12, 0xe5e5e5);
-            c.rect(x + 1, 61, cw - 2, 97, 11, WHITE);
+            c.rect(x + 1, 61, cw - 2, 97, 11, PAPER);
             let draft = self
                 .lib
                 .db
@@ -672,9 +724,9 @@ impl App {
             if y + total > start && y < h {
                 let n = &self.notes[idx];
                 let checked = self.sel.as_ref().is_some_and(|ids| ids.contains(&id));
-                c.rect(x, y, cw, total, 12, if checked { GREEN } else { WHITE });
+                c.rect(x, y, cw, total, 12, if checked { GREEN } else { PAPER });
                 if checked {
-                    c.rect(x + 1, y + 1, cw - 2, total - 2, 11, WHITE)
+                    c.rect(x + 1, y + 1, cw - 2, total - 2, 11, PAPER)
                 }
                 let act = if self.sel.is_some() {
                     Act::Select(id)
@@ -700,7 +752,7 @@ impl App {
                         c.poly(tx, y + 18, &[(3, 8), (6, 11), (12, 5)], WHITE, false);
                     }
                     if !checked && self.hover == Some(Act::Select(id)) {
-                        c.rect(tx + 1, y + 19, 13, 13, 3, WHITE);
+                        c.rect(tx + 1, y + 19, 13, 13, 3, PAPER);
                     }
                     tx += 24;
                 }
@@ -768,7 +820,7 @@ impl App {
             } else {
                 self.left - 112
             };
-            c.rect(x, 47, 136, 28, 6, INK);
+            c.rect(x, 47, 136, 28, 6, 0x393e47);
             c.text(
                 x + 9,
                 61,

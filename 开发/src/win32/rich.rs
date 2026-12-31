@@ -14,9 +14,40 @@ pub unsafe fn load() {
         .is_null())
     });
 }
+pub unsafe fn defaults(e: HWND) {
+    // Set the actual insertion format as well as the document default.
+    // RichEdit can otherwise choose a separate Latin keyboard font.
+    let mut fmt = CHARFORMATW {
+        cbSize: std::mem::size_of::<CHARFORMATW>() as _,
+        dwMask: CFM_FACE | CFM_SIZE | CFM_COLOR,
+        yHeight: BODY_SIZE * 15,
+        crTextColor: windows::Win32::Foundation::COLORREF(rgb(INK)),
+        ..Default::default()
+    };
+    let face = wide(BODY_FACE);
+    fmt.szFaceName[..face.len()].copy_from_slice(&face);
+    let ptr = &fmt as *const _ as isize;
+    SendMessageW(e, EM_SETCHARFORMAT, SCF_DEFAULT as _, ptr);
+    if GetWindowTextLengthW(e) == 0 {
+        SendMessageW(
+            e,
+            EM_SETCHARFORMAT,
+            (SCF_SELECTION | SCF_NOKBUPDATE) as _,
+            ptr,
+        );
+    }
+}
 pub unsafe fn init(e: HWND) {
+    // Keep automatic glyph fallback, but don't switch Latin input to a
+    // second font when a CJK keyboard is active.
+    let flags = SendMessageW(e, EM_GETLANGOPTIONS, 0, 0);
+    SendMessageW(e, EM_SETLANGOPTIONS, 0, flags & !(IMF_DUALFONT as isize));
+    defaults(e);
     SendMessageW(e, EM_SETEVENTMASK, 0, ENM_CHANGE as _);
-    SendMessageW(e, EM_SETBKGNDCOLOR, 0, WHITE as _);
+    background(e);
+}
+pub unsafe fn background(e: HWND) {
+    SendMessageW(e, EM_SETBKGNDCOLOR, 0, rgb(PAPER) as _);
 }
 pub unsafe fn document(e: HWND) -> Option<ITextDocument> {
     let mut ole: Option<IUnknown> = None;
@@ -49,12 +80,12 @@ pub unsafe fn style(e: HWND) {
 unsafe fn apply(doc: &ITextDocument, s: &str) -> windows::core::Result<()> {
     let all = doc.Range(0, s.encode_utf16().count() as i32)?;
     let font = all.GetFont()?;
-    let name = windows::core::BSTR::from("Microsoft YaHei UI");
+    let name = windows::core::BSTR::from(BODY_FACE);
     if font.GetName()? != name {
         font.SetName(&name)?;
     }
-    if font.GetSize()? != 10.5 {
-        font.SetSize(10.5)?;
+    if font.GetSize()? != BODY_SIZE as f32 * 0.75 {
+        font.SetSize(BODY_SIZE as f32 * 0.75)?;
     }
     let para = all.GetPara()?;
     para.SetLineSpacing(tomLineSpaceMultiple.0, 1.25)?;

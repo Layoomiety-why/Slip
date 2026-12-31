@@ -44,7 +44,7 @@ impl Picker {
     pub unsafe fn paint(&self, c: &Canvas) {
         let h = self.rows.len().min(7) as i32 * 34 + 12;
         c.rect(0, 0, 220, h, 13, 0xe6e6e6);
-        c.rect(1, 1, 218, h - 2, 12, WHITE);
+        c.rect(1, 1, 218, h - 2, 12, PAPER);
         for (i, t) in self.rows.iter().enumerate().skip(self.first).take(7) {
             let y = 6 + (i - self.first) as i32 * 34;
             if i == self.pos {

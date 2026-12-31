@@ -59,12 +59,16 @@ unsafe fn set(e: HWND, s: &str) {
     let end = s.encode_utf16().count();
     SendMessageW(e, EM_SETSEL, end, end as _);
     if GetWindowLongW(e, GWL_STYLE) & ES_MULTILINE != 0 {
+        if s.is_empty() {
+            rich::defaults(e);
+        }
         rich::style(e);
     }
 }
 #[derive(Clone, Debug, PartialEq)]
 enum Act {
     Go(String),
+    Theme(bool),
     Sidebar,
     Shuffle,
     Fold(String),
@@ -137,6 +141,8 @@ struct App {
 impl App {
     unsafe fn init(win: HWND, lib: Library) -> Self {
         let fonts = Fonts::new(GetDpiForWindow(win) as _);
+        let night = std::fs::read(lib.dir.join("theme.txt")).is_ok_and(|t| t == b"dark");
+        apply_theme(win, night);
         rich::load();
         let make = |style| {
             let e = CreateWindowExW(
@@ -299,6 +305,26 @@ impl App {
                 set(self.search, "");
                 self.reset();
                 self.focus_editor();
+            }
+            Act::Theme(night) => {
+                if dark() != night {
+                    if ok(std::fs::write(
+                        self.lib.dir.join("theme.txt"),
+                        if night { "dark" } else { "light" },
+                    )
+                    .map_err(Into::into))
+                    .is_none()
+                    {
+                        return;
+                    }
+                    self.picker.hide();
+                    apply_theme(self.win, night);
+                    rich::background(self.editor);
+                    rich::style(self.editor);
+                    InvalidateRect(self.search, null(), 1);
+                    InvalidateRect(self.editor, null(), 1);
+                    redraw(self.win);
+                }
             }
             Act::Sidebar => {
                 self.collapsed = !self.collapsed;
@@ -562,6 +588,17 @@ unsafe extern "system" fn search_proc(
     }
     result
 }
+unsafe fn apply_theme(w: HWND, night: bool) {
+    use windows_sys::Win32::Graphics::Dwm::*;
+    DARK.with(|v| v.set(night));
+    let on = night as i32;
+    DwmSetWindowAttribute(
+        w,
+        DWMWA_USE_IMMERSIVE_DARK_MODE as _,
+        &on as *const _ as _,
+        4,
+    );
+}
 unsafe fn redraw(w: HWND) {
     InvalidateRect(w, null(), 0);
 }
@@ -622,6 +659,7 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
                 SendMessageW(e, WM_SETFONT, f.handles[0] as _, 1);
             }
             u.fonts = f;
+            rich::defaults(u.editor);
             rich::style(u.editor);
             u.heights.clear();
             SetWindowPos(
@@ -669,7 +707,7 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
             let dc = a as HDC;
             let search = b as HWND == u.search;
-            let col = if search { 0xebebeb } else { WHITE };
+            let col = if search { 0xebebeb } else { PAPER };
             let fg = INK;
             SetTextColor(dc, rgb(fg));
             SetBkColor(dc, rgb(col));

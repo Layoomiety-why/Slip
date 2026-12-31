@@ -1,11 +1,45 @@
 use super::*;
+pub const BODY_FACE: &str = "Microsoft YaHei UI";
+pub const BODY_SIZE: i32 = 14;
 pub const WHITE: u32 = 0xffffff;
 pub const GRAY: u32 = 0x969696;
 pub const BG: u32 = 0xf9f9f9;
 pub const GREEN: u32 = 0x2dcc80;
 pub const BLUE: u32 = 0x618aff;
 pub const INK: u32 = 0x333333;
+// White glyphs on accent backgrounds stay white in both themes.
+pub const PAPER: u32 = 0x1000000;
+thread_local! {pub static DARK:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
+pub fn dark() -> bool {
+    DARK.with(|v| v.get())
+}
 pub fn rgb(v: u32) -> u32 {
+    let v = if dark() {
+        match v {
+            PAPER => 0x25282d,
+            BG => 0x181b20,
+            INK => 0xe5e8ee,
+            GRAY => 0xa2a9b5,
+            BLUE => 0x94b0ff,
+            GREEN => 0x219b69,
+            0x171717 | 0x202020 | 0x222222 => 0xf1f3f6,
+            0xebebeb | 0xf4f4f4 => 0x30343b,
+            0xe2e2e2 | 0xe5e5e5 | 0xe6e6e6 | 0xe7e7e7 | 0xe9e9e9 => 0x444953,
+            0xeaeaea | 0xeeeeee | 0xf3f3f3 => 0x343941,
+            0xedf2ff | 0xe9efff => 0x303e5a,
+            0xf7e4ac => 0x745724,
+            0xa2a2a2 => 0x505962,
+            0xff5050 => 0xff8080,
+            0xc1e8d3 => 0x254c42,
+            0x8ddab3 => 0x286950,
+            0x3ecc88 => 0x36ba84,
+            _ => v,
+        }
+    } else if v == PAPER {
+        WHITE
+    } else {
+        v
+    };
     v.swap_bytes() >> 8
 }
 pub fn px(n: i32, d: i32) -> i32 {
@@ -21,7 +55,7 @@ pub struct Fonts {
 impl Fonts {
     pub unsafe fn new(dpi: i32) -> Self {
         let handles = [
-            (14, 400),
+            (BODY_SIZE, 400),
             (12, 400),
             (17, 700),
             (25, 600),
@@ -58,7 +92,7 @@ impl Fonts {
                 } else if i == 7 {
                     "Consolas"
                 } else {
-                    "Microsoft YaHei UI"
+                    BODY_FACE
                 })
                 .as_ptr(),
             )

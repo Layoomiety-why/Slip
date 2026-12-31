@@ -17,7 +17,7 @@ impl Menu {
             f: self.fonts.handles.clone(),
         };
         SetBkMode(dc, TRANSPARENT as _);
-        c.rect(0, 0, WIDTH, HEIGHT, 0, WHITE);
+        c.rect(0, 0, WIDTH, HEIGHT, 0, PAPER);
         for (i, label) in self.labels.iter().enumerate() {
             let y = 5 + i as i32 * 35;
             if self.hover == i as i32 {
