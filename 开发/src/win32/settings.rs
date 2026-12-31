@@ -79,7 +79,7 @@ impl App {
             0,
             if dark() { 0x202329 } else { 0xf2f3f4 },
         );
-        c.text(x + 24, y + 34, "设置", 7, GRAY);
+        c.text(x + 24, y + 34, "设置", 0, INK);
         c.rect(x + 13, y + 65, 126, 39, 8, GREEN);
         c.text(x + 31, y + 84, "ⓘ   关于", 5, WHITE);
         c.text(x + 178, y + 34, "关于", 2, INK);
@@ -107,7 +107,7 @@ impl App {
         );
         let centered = |s: &str, dy, f, col| c.text(center - c.width(s, f) / 2, y + dy, s, f, col);
         centered("轻笺 · Slip", 141, 2, INK);
-        centered(concat!("v", env!("CARGO_PKG_VERSION")), 166, 7, GRAY);
+        centered(concat!("v", env!("CARGO_PKG_VERSION")), 166, 1, GRAY);
         let l = x + 176;
         c.rect(l, y + 197, 474, 185, 12, PAPER);
         for (dy, name) in [(227, "软件更新"), (289, "GitHub 仓库"), (351, "更新日志")] {
@@ -118,14 +118,18 @@ impl App {
             if dy != 227 {
                 let act = Act::Website(dy == 351);
                 c.text(
-                    l + 408,
+                    l + 454 - c.width("查看 ↗", 0),
                     y + dy,
                     "查看 ↗",
-                    7,
+                    0,
                     if self.hover == Some(act.clone()) {
-                        GREEN
+                        if dark() {
+                            0x54dc9e
+                        } else {
+                            0x087849
+                        }
                     } else {
-                        GRAY
+                        INK
                     },
                 );
                 self.hits.push(Hit(l, y + dy - 29, 474, 59, act));
@@ -141,7 +145,7 @@ impl App {
             State::Verified(_) => ("正在安装…".into(), ""),
         };
         let right = if label.is_empty() { l + 452 } else { l + 336 };
-        c.text(right - c.width(&status, 7), y + 227, &status, 7, GRAY);
+        c.text(right - c.width(&status, 0), y + 227, &status, 0, INK);
         if !label.is_empty() {
             c.rect(
                 l + 352,
@@ -150,12 +154,12 @@ impl App {
                 34,
                 8,
                 if self.hover == Some(Act::Update) {
-                    0x22af70
+                    0x05623d
                 } else {
-                    GREEN
+                    0x087849
                 },
             );
-            c.text(l + 403 - c.width(label, 7) / 2, y + 227, label, 7, WHITE);
+            c.text(l + 403 - c.width(label, 0) / 2, y + 227, label, 0, WHITE);
             self.hits.push(Hit(l + 352, y + 210, 102, 34, Act::Update));
         }
         match &self.settings.state {
