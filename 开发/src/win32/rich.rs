@@ -307,3 +307,44 @@ pub unsafe fn paint_selection(e: HWND) -> bool {
     DeleteObject(bmp);
     true
 }
+
+// Route by screen coordinates, not focus. RichEdit without a vertical
+// scrollbar ignores WM_MOUSEWHEEL, so scroll its visual lines explicitly.
+pub unsafe fn wheel(e: HWND, pos: LPARAM, delta: i32, remainder: &mut i32) -> bool {
+    use windows_sys::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_LINEINDEX, EM_LINESCROLL};
+    let mut rect: RECT = std::mem::zeroed();
+    let cursor = POINT {
+        x: pos as i16 as i32,
+        y: (pos >> 16) as i16 as i32,
+    };
+    if IsWindowVisible(e) == 0 || GetWindowRect(e, &mut rect) == 0 || PtInRect(&rect, cursor) == 0 {
+        return false;
+    }
+    let last = SendMessageW(
+        e,
+        EM_LINEINDEX,
+        (SendMessageW(e, EM_GETLINECOUNT, 0, 0) - 1) as _,
+        0,
+    );
+    let at_bottom = || {
+        let mut pt = POINT { x: 0, y: 0 };
+        SendMessageW(e, WM_USER + 38, &mut pt as *mut _ as _, last);
+        pt.y + 2 * first_center(e) <= rect.bottom - rect.top
+    };
+    if SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0) == 0 && at_bottom() {
+        return false;
+    }
+    *remainder -= delta * 3;
+    let lines = *remainder / 120;
+    *remainder %= 120;
+    for _ in 0..lines.abs() {
+        if lines > 0 && at_bottom() {
+            break;
+        }
+        if SendMessageW(e, EM_LINESCROLL, 0, lines.signum() as _) == 0 {
+            break;
+        }
+    }
+    fit_caret(e);
+    true
+}

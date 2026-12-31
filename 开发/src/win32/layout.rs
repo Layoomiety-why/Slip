@@ -418,6 +418,8 @@ impl App {
                 0
             },
         );
+        let mut previous: RECT = std::mem::zeroed();
+        GetClientRect(self.editor, &mut previous);
         locate(
             self.editor,
             c,
@@ -427,13 +429,16 @@ impl App {
             ht,
             self.zoom.is_none() && !self.settings.open,
         );
-        // RichEdit scrolls before the parent grows for a new line. Reset that
-        // transient offset only while the entire draft fits the expanded box.
-        if ht < h / 3 {
-            use windows_sys::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_LINESCROLL};
+        // Refit the caret after growth even at the height cap. Subsequent
+        // repaints must preserve the user's scroll position in long drafts.
+        if previous.bottom < c.k(ht) || ht < h / 3 {
+            use windows_sys::Win32::UI::Controls::{
+                EM_GETFIRSTVISIBLELINE, EM_LINESCROLL, EM_SCROLLCARET,
+            };
             let first = SendMessageW(self.editor, EM_GETFIRSTVISIBLELINE, 0, 0);
             if first > 0 {
                 SendMessageW(self.editor, EM_LINESCROLL, 0, -first);
+                SendMessageW(self.editor, EM_SCROLLCARET, 0, 0);
             }
         }
         if photo {

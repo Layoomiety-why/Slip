@@ -140,6 +140,7 @@ struct App {
     daycounts: BTreeMap<String, usize>,
     count: usize,
     days: i64,
+    wheel_delta: i32,
     layout_dirty: bool,
     heights: HashMap<usize, i32>,
     layout_width: i32,
@@ -235,6 +236,7 @@ impl App {
             daycounts: BTreeMap::new(),
             count: 0,
             days: 0,
+            wheel_delta: 0,
             layout_dirty: true,
             heights: HashMap::new(),
             layout_width: 0,
@@ -386,6 +388,7 @@ impl App {
                         .flatten()
                         .unwrap_or_else(|| n.body.clone());
                     set(self.editor, &raw);
+                    SendMessageW(self.editor, EM_SETSEL, 0, 0);
                     self.layout_dirty = true;
                     self.focus_editor();
                 }
@@ -904,6 +907,9 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
             let diff = (a >> 16) as i16 as i32;
             if !u.picker.rows.is_empty() {
                 u.picker.step(-diff.signum());
+                return Some(0);
+            }
+            if rich::wheel(u.editor, b, diff, &mut u.wheel_delta) {
                 return Some(0);
             }
             if !u.collapsed && x < u.left {
