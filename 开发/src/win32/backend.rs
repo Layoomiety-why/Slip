@@ -295,13 +295,7 @@ impl App {
         }
         Ok(())
     }
-    pub unsafe fn library_menu(&mut self) -> Result<()> {
-        let item = self.menu(&[
-            "立即备份…",
-            "从备份恢复…",
-            "导出全部 Markdown…",
-            "查看数据目录",
-        ]);
+    pub unsafe fn library_action(&mut self, item: isize) -> Result<()> {
         if item == 0 || !self.remember() {
             return Ok(());
         }

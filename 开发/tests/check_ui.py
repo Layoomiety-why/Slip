@@ -162,6 +162,25 @@ DEMO = [
 ]
 
 
+def library_menu(ui, out, name):
+    ui.click(ui.left-65, 30)
+    popup = gui.GetWindow(ui.w, 6)  # GW_ENABLEDPOPUP
+    assert popup != ui.w and gui.GetClassName(popup) == "SlipCardActions"
+    assert gui.GetClientRect(popup)[2:] == (ui.px(212), ui.px(164))
+    gui.SendMessage(popup, 256, 40, 0)  # Down
+    time.sleep(.1)
+    first = capture(popup)
+    assert first.getpixel((ui.px(10), ui.px(23))) != first.getpixel((ui.px(10), ui.px(59)))
+    if out:
+        first.save(out / f"menu-{name}.png")
+    gui.SendMessage(popup, 256, 38, 0)  # Up wraps to last row
+    time.sleep(.1)
+    assert capture(popup).getpixel((ui.px(10), ui.px(139))) == first.getpixel((ui.px(10), ui.px(23)))
+    gui.SendMessage(popup, 256, 27, 0)
+    time.sleep(.15)
+    assert not gui.IsWindow(popup)
+
+
 def themes(exe, out):
     with tempfile.TemporaryDirectory(prefix="slip-theme-") as tmp:
         root = Path(tmp)
@@ -171,9 +190,14 @@ def themes(exe, out):
         with launch(exe, root) as ui:
             light = ui.image()
             assert light.getpixel((1, 1))[0] > 220
-            ui.click(ui.left-44, ui.height-36)
+            library_menu(ui, out, "light")
+            assert light.getpixel((ui.px(ui.left-66), ui.px(ui.height-36))) == (255,)*3
+            ui.click(ui.left-66, ui.height-36)
+            time.sleep(.15)
             night = ui.image()
             assert night.getpixel((1, 1))[0] < 65
+            assert night.getpixel((ui.px(ui.left-34), ui.px(ui.height-36))) == (255,)*3
+            library_menu(ui, out, "dark")
             assert capture(ui.editor).getpixel((10, 10))[0] < 65
             assert capture(ui.search).getpixel((10, 10))[0] < 80
             assert ui.area(night, ui.left+10, 222, 160, 95).convert("L").getextrema()[1] > 180
@@ -198,7 +222,7 @@ def themes(exe, out):
         with launch(exe, root) as ui:
             assert ui.image().getpixel((1, 1))[0] < 65
             night_box = ui.editor_box()
-            ui.click(ui.left-96, ui.height-36)
+            ui.click(ui.left-34, ui.height-36)
             assert ui.editor_box() == night_box, "Draft text changed after switching"
             assert ui.image().getpixel((1, 1))[0] > 220
         print("Theme switch and restart OK")

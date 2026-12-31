@@ -273,50 +273,46 @@ impl App {
         nav(self, y, "@trash", "回收站", 3);
         self.max_side = (y + 65 + self.side - h).max(0);
     }
+    pub fn theme_progress(&self) -> f32 {
+        self.theme_slide
+            .map_or(1.0, |start| (start.elapsed().as_secs_f32() / 0.15).min(1.0))
+    }
     unsafe fn theme_switch(&mut self, c: &Canvas, h: i32) {
-        let x = self.left - 122;
-        let y = h - 54;
-        c.rect(x, y, 102, 36, 12, if dark() { 0x343941 } else { 0xe9ebee });
-        for (night, label, xx) in [(false, "白天", x + 3), (true, "夜晚", x + 52)] {
-            let active = night == dark();
-            let hovered = self.hover == Some(Act::Theme(night));
-            if active || hovered {
-                c.rect(
-                    xx,
-                    y + 3,
-                    47,
-                    30,
-                    9,
-                    if active {
-                        if dark() {
-                            0x505764
-                        } else {
-                            WHITE
-                        }
-                    } else {
-                        if dark() {
-                            0x414752
-                        } else {
-                            0xf4f5f6
-                        }
-                    },
-                );
+        let (x, y) = (self.left - 80, h - 50);
+        let t = self.theme_progress();
+        let ease = t * t * (3.0 - 2.0 * t);
+        let pos = if dark() { ease } else { 1.0 - ease };
+        let track = if dark() { 0x424e64 } else { 0xe8e9eb };
+        c.rect(x, y, 60, 28, 14, track);
+        if dark() {
+            c.rect(x + 8, y + 8, 12, 12, 6, 0xd0d0d0);
+            c.rect(x + 12, y + 6, 11, 11, 6, track);
+        } else {
+            let (cx, cy) = (x + 46, y + 14);
+            c.rect(cx - 3, cy - 3, 6, 6, 3, 0x767676);
+            for i in 0..8 {
+                let angle = i as f32 * std::f32::consts::FRAC_PI_4;
+                let point = |r: f32| {
+                    (
+                        (angle.cos() * r).round() as i32,
+                        (angle.sin() * r).round() as i32,
+                    )
+                };
+                c.poly(cx, cy, &[point(5.5), point(7.0)], 0x767676, false);
             }
-            c.text(
-                xx + 10,
-                y + 18,
-                label,
-                0,
-                if active || hovered {
-                    INK
-                } else if dark() {
-                    0xb3bccb
-                } else {
-                    0x6b7079
-                },
-            );
-            self.hits.push(Hit(xx, y, 48, 36, Act::Theme(night)));
         }
+        let thumb = x + 3 + (32.0 * pos).round() as i32;
+        c.rect(
+            thumb,
+            y + 4,
+            22,
+            22,
+            11,
+            if dark() { 0x364052 } else { 0xd3d5d8 },
+        );
+        c.rect(thumb, y + 3, 22, 22, 11, WHITE);
+        self.hits
+            .push(Hit(x - 2, y - 4, 64, 36, Act::Theme(!dark())));
     }
     unsafe fn header(&mut self, c: &Canvas, right: i32) {
         let bx = if self.collapsed {

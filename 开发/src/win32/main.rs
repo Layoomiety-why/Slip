@@ -122,6 +122,7 @@ struct App {
     previous_scroll: i32,
     random: i64,
     zoom: Option<String>,
+    theme_slide: Option<Instant>,
     hover: Option<Act>,
     sel: Option<BTreeSet<usize>>,
     list: Vec<usize>,
@@ -212,6 +213,7 @@ impl App {
             previous_scroll: 0,
             random: 0,
             zoom: None,
+            theme_slide: None,
             hover: None,
             sel: None,
             list: vec![],
@@ -319,6 +321,7 @@ impl App {
                     }
                     self.picker.hide();
                     apply_theme(self.win, night);
+                    self.theme_slide = (SetTimer(self.win, 86, 16, None) != 0).then(Instant::now);
                     rich::background(self.editor);
                     rich::style(self.editor);
                     InvalidateRect(self.search, null(), 1);
@@ -511,7 +514,7 @@ impl App {
             }
 
             Act::Library => {
-                ok(self.library_menu());
+                self.library_menu();
             }
             Act::Export => {
                 ok(self.export_selected());
@@ -685,6 +688,10 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
             rich::style(u.editor);
             u.suggest()
         }
+        card_menu::LIBRARY_CHOOSE => {
+            ok(u.library_action(b));
+            redraw(w);
+        }
         card_menu::CHOOSE => {
             u.act(Act::Choose(a, b), false, false);
             redraw(w);
@@ -786,6 +793,13 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
             }
         }
         WM_TIMER => {
+            if a == 86 {
+                if u.theme_progress() >= 1.0 {
+                    KillTimer(w, 86);
+                    u.theme_slide = None;
+                }
+                redraw(w);
+            }
             if a == 85 {
                 u.search_now();
             }
