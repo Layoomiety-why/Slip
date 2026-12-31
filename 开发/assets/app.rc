@@ -1,8 +1,8 @@
 #pragma code_page(65001)
 1 ICON "slip.ico"
 1 VERSIONINFO
-FILEVERSION 0,4,3,0
-PRODUCTVERSION 0,4,3,0
+FILEVERSION 0,4,4,0
+PRODUCTVERSION 0,4,4,0
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -10,8 +10,8 @@ BEGIN
  BEGIN
   BLOCK "080404B0"
   BEGIN
-   VALUE "FileVersion", "0.4.3"
-   VALUE "ProductVersion", "0.4.3"
+   VALUE "FileVersion", "0.4.4"
+   VALUE "ProductVersion", "0.4.4"
    VALUE "FileDescription", "轻笺"
    VALUE "ProductName", "轻笺 · Slip"
    VALUE "OriginalFilename", "轻笺.exe"

@@ -850,18 +850,6 @@ impl Slip {
                 if let Some(sel) = self.selected.clone() {
                     ui.horizontal(|ui| {
                         ui.label(format!("已选 {} 条", sel.len()));
-                        if ui.button("合并复制").clicked() {
-                            let r = self.db.list(&self.q, -1, 0);
-                            if let Some(rows) = self.result(r) {
-                                ctx.copy_text(
-                                    rows.iter()
-                                        .filter(|n| sel.contains(&n.id))
-                                        .map(|n| n.body.clone())
-                                        .collect::<Vec<_>>()
-                                        .join("\n\n---\n\n"),
-                                );
-                            }
-                        }
                         if ui.button("导出 Markdown").clicked() {
                             let r = self.export(false);
                             self.result(r);

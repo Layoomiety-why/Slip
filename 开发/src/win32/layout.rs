@@ -664,7 +664,6 @@ impl App {
             xx += c.width(&count, 0) + gap;
             for (lab, a) in [
                 ("全选", Act::Batch),
-                ("合并复制", Act::Copy),
                 ("导出", Act::Export),
                 ("删除", Act::DeleteSelected),
                 ("完成", Act::Done),

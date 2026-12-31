@@ -93,7 +93,6 @@ enum Act {
     Batch,
     DeleteSelected,
     Done,
-    Copy,
     Select(usize),
     Restore(usize),
 }
@@ -585,20 +584,6 @@ impl App {
                 }
             }
             Act::Done => self.sel = None,
-            Act::Copy => {
-                if let Some(rows) = ok(self.selected()) {
-                    if !rows.is_empty() {
-                        copy_text(
-                            self.win,
-                            &rows
-                                .iter()
-                                .map(|n| n.body.as_str())
-                                .collect::<Vec<_>>()
-                                .join("\r\n\r\n---\r\n\r\n"),
-                        )
-                    }
-                }
-            }
             Act::Select(i) => {
                 if let Some(ids) = &mut self.sel {
                     if !ids.remove(&i) {
