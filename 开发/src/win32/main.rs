@@ -1348,6 +1348,11 @@ fn main() {
         };
         transitions(1);
         ShowWindow(w, SW_SHOWNORMAL);
+        // Windows can override the first ShowWindow with a launcher's SW_HIDE.
+        // Slip has no tray icon, so it must always start with a usable window.
+        if IsWindowVisible(w) == 0 || IsIconic(w) != 0 {
+            ShowWindow(w, SW_RESTORE);
+        }
         transitions(0);
         UpdateWindow(w);
         if !config.measure && GetForegroundWindow() != w {

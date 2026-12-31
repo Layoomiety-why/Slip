@@ -28,6 +28,23 @@ def hotkey():
         user.UnregisterHotKey(None, 10)
 
 
+def check_hidden(exe):
+    info = subprocess.STARTUPINFO()
+    info.dwFlags = subprocess.STARTF_USESHOWWINDOW
+    info.wShowWindow = 0  # SW_HIDE
+    with tempfile.TemporaryDirectory() as tmp:
+        with launch(exe, Path(tmp), "--toggle", startupinfo=info) as ui:
+            assert not gui.IsIconic(ui.w)
+            for args in ([], ["--toggle"]):
+                gui.ShowWindow(ui.w, 0)
+                assert not gui.IsWindowVisible(ui.w)
+                subprocess.run([exe, *args], startupinfo=info, check=True, timeout=5,
+                               env=dict(os.environ, SLIP_DATA_DIR=tmp))
+                time.sleep(.45)
+                assert gui.IsWindowVisible(ui.w) and not gui.IsIconic(ui.w)
+    print("Hidden startup and recovery with both launch modes passed")
+
+
 def check(exe):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -76,4 +93,6 @@ def check(exe):
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]).resolve(strict=True))
+    exe = Path(sys.argv[1]).resolve(strict=True)
+    check_hidden(exe)
+    check(exe)

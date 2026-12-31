@@ -41,8 +41,11 @@ pub unsafe fn activate(dir: &Path, toggle: bool) -> bool {
             if GetPropW(w, property.as_ptr()) as usize != key {
                 continue;
             }
-            if IsIconic(w) != 0 {
-                ShowWindowAsync(w, SW_RESTORE);
+            if IsWindowVisible(w) == 0 || IsIconic(w) != 0 {
+                if ShowWindowAsync(w, SW_RESTORE) == 0 {
+                    alert("无法显示已运行的轻笺窗口。请使用与首次启动相同的权限打开轻笺。");
+                    return true;
+                }
             } else if GetForegroundWindow() == w {
                 if toggle {
                     ShowWindowAsync(w, SW_MINIMIZE);
