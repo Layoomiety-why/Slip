@@ -274,6 +274,22 @@ impl App {
             self.refresh();
         }
     }
+    pub unsafe fn delete_selected(&mut self) {
+        if self.editing != 0 && !self.remember() {
+            return;
+        }
+        let Some(ids) = &self.sel else { return };
+        if ok(self.lib.db.trash_selected(ids)).is_some() {
+            self.sel = None;
+            self.scroll = 0;
+            self.index();
+            if self.editing != 0 {
+                self.reset();
+            } else {
+                self.refresh();
+            }
+        }
+    }
     pub unsafe fn selected(&self) -> Result<Vec<notes::Note>> {
         let mut rows = self.lib.db.list(&self.query(), -1, 0)?;
         if let Some(sel) = &self.sel {

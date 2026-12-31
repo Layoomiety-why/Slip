@@ -104,6 +104,17 @@ impl Store {
         }
         Ok(())
     }
+    pub fn trash_selected(&mut self, ids: &std::collections::BTreeSet<usize>) -> Result<()> {
+        let tx = self.0.transaction()?;
+        {
+            let mut update = tx.prepare("UPDATE notes SET trash=1 WHERE id=? AND trash=0")?;
+            for &id in ids {
+                ensure!(update.execute([id as i64])? == 1, "笔记已变化，本次未删除任何笔记");
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
     pub fn toggle(&self, id: i64, trash: bool) -> Result<()> {
         self.0.execute(
             if trash {
@@ -199,6 +210,12 @@ impl Store {
             }
         }
         (sql, args, order, seed)
+    }
+    pub fn matching_ids(&self, q: &Query) -> Result<std::collections::BTreeSet<usize>> {
+        let (sql, args, _, _) = Self::select(q);
+        let mut stmt = self.0.prepare(&format!("SELECT id{sql}"))?;
+        let ids = stmt.query_map(rusqlite::params_from_iter(args), |r| r.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
     pub fn matches(&self, q: &Query) -> Result<usize> {
         let (sql, args, _, _) = Self::select(q);

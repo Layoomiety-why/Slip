@@ -470,3 +470,53 @@ fn sidebar_and_small_walk() -> anyhow::Result<()> {
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn batch_trash_and_restore() -> anyhow::Result<()> {
+    let dir = fixture("批量删除");
+    unsafe {
+        let w = host();
+        let mut app = App::init(w, Library::open(&dir)?);
+        for i in 0..25 {
+            app.lib.db.save(0, &format!("#测试 样本{i}"), "")?;
+        }
+        app.lib.db.save(0, "保留", "")?;
+        app.index();
+        app.act(Act::Go("@rand".into()), false, false);
+        app.act(Act::Batch, false, false);
+        assert_eq!(app.sel.as_ref().unwrap().len(), 5);
+        app.act(Act::Go("测试".into()), false, false);
+        assert_eq!(app.notes.len(), 20);
+        app.act(Act::Batch, false, false);
+        assert_eq!(app.sel.as_ref().unwrap().len(), 25);
+        app.act(Act::Select(1), false, false);
+        assert!(app
+            .lib
+            .db
+            .trash_selected(&BTreeSet::from([1, 999]))
+            .is_err());
+        assert_eq!(app.lib.db.stats()?.count, 26);
+        app.delete_selected();
+        assert!(app.sel.is_none());
+        assert_eq!(app.count, 2);
+        assert_eq!(app.notes[0].id, 1);
+        drop(app);
+        DestroyWindow(w);
+
+        let w = host();
+        let mut app = App::init(w, Library::open(&dir)?);
+        app.act(Act::Go("@trash".into()), false, false);
+        assert_eq!(app.lib.db.matches(&app.query())?, 24);
+        app.act(Act::Restore(2), false, false);
+        app.act(Act::Go("测试".into()), false, false);
+        let rows = app.selected()?;
+        assert_eq!(rows.len(), 2);
+        let exported = app.lib.db.export(&dir, &rows)?;
+        let text = std::fs::read_to_string(exported)?;
+        assert!(text.contains("样本0") && text.contains("样本1"));
+        drop(app);
+        DestroyWindow(w);
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

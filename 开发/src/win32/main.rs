@@ -91,6 +91,7 @@ enum Act {
     Library,
     Export,
     Batch,
+    DeleteSelected,
     Done,
     Copy,
     Select(usize),
@@ -463,6 +464,9 @@ impl App {
                         "最早优先"
                     },
                 ]);
+                if choice != 0 {
+                    self.sel = None;
+                }
                 match choice {
                     1..=4 => self.filter = choice as i32 - 1,
                     5 => self.only_img ^= true,
@@ -553,8 +557,31 @@ impl App {
                 ok(self.export_selected());
             }
             Act::Batch => {
-                if let Some(rows) = ok(self.lib.db.list(&self.query(), -1, 0)) {
-                    self.sel = Some(rows.iter().map(|n| n.id as usize).collect())
+                if self.view == "@rand" && !self.searching {
+                    self.sel = Some(self.notes.iter().map(|n| n.id).collect());
+                } else if let Some(ids) = ok(self.lib.db.matching_ids(&self.query())) {
+                    self.sel = Some(ids);
+                }
+            }
+            Act::DeleteSelected => {
+                let Some(ids) = self.sel.as_ref().filter(|s| !s.is_empty()) else {
+                    return;
+                };
+                if self.view == "@trash" {
+                    return;
+                }
+                let message = format!(
+                    "将选中的 {} 条笔记移到回收站？\n可在回收站恢复。",
+                    ids.len()
+                );
+                if MessageBoxW(
+                    self.win,
+                    wide(&message).as_ptr(),
+                    wide("删除笔记").as_ptr(),
+                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+                ) == IDYES
+                {
+                    self.delete_selected();
                 }
             }
             Act::Done => self.sel = None,

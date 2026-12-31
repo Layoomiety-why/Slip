@@ -657,19 +657,41 @@ impl App {
             start += 109;
         }
         if let Some(ids) = &self.sel {
-            c.text(x + 5, start + 14, &format!("已选 {} 条", ids.len()), 0, INK);
-            for (i, (lab, a)) in [
+            let count = format!("已选 {} 条", ids.len());
+            let gap = 32;
+            let mut xx = x + 5;
+            c.text(xx, start + 14, &count, 0, INK);
+            xx += c.width(&count, 0) + gap;
+            for (lab, a) in [
                 ("全选", Act::Batch),
                 ("合并复制", Act::Copy),
                 ("导出", Act::Export),
+                ("删除", Act::DeleteSelected),
                 ("完成", Act::Done),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let xx = x + 104 + i as i32 * 85;
-                c.text(xx, start + 14, lab, 0, BLUE);
-                self.hits.push(Hit(xx, start, 80, 28, a));
+            ] {
+                let delete = a == Act::DeleteSelected;
+                if delete && self.view == "@trash" {
+                    continue;
+                }
+                let width = c.width(lab, 0);
+                let disabled = delete && ids.is_empty();
+                c.text(
+                    xx,
+                    start + 14,
+                    lab,
+                    0,
+                    if disabled {
+                        GRAY
+                    } else if delete {
+                        0xff5050
+                    } else {
+                        BLUE
+                    },
+                );
+                if !disabled {
+                    self.hits.push(Hit(xx - 8, start, width + 16, 28, a));
+                }
+                xx += width + gap;
             }
             start += 36;
         } else if !self.searching
