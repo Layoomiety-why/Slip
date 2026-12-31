@@ -123,11 +123,7 @@ impl App {
                     "查看 ↗",
                     0,
                     if self.hover == Some(act.clone()) {
-                        if dark() {
-                            0x54dc9e
-                        } else {
-                            0x087849
-                        }
+                        GREEN
                     } else {
                         INK
                     },
@@ -147,18 +143,7 @@ impl App {
         let right = if label.is_empty() { l + 452 } else { l + 336 };
         c.text(right - c.width(&status, 0), y + 227, &status, 0, INK);
         if !label.is_empty() {
-            c.rect(
-                l + 352,
-                y + 210,
-                102,
-                34,
-                8,
-                if self.hover == Some(Act::Update) {
-                    0x05623d
-                } else {
-                    0x087849
-                },
-            );
+            c.rect(l + 352, y + 210, 102, 34, 8, GREEN);
             c.text(l + 403 - c.width(label, 0) / 2, y + 227, label, 0, WHITE);
             self.hits.push(Hit(l + 352, y + 210, 102, 34, Act::Update));
         }

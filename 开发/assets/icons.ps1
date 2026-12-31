@@ -1,25 +1,34 @@
 Add-Type -AssemblyName PresentationCore,WindowsBase
-function New-SlipIconFrame([int]$n,[int]$kind) {
+function New-SlipIconFrame([int]$n) {
  $v=[Windows.Media.DrawingVisual]::new()
  $g=$v.RenderOpen()
- $g.PushTransform([Windows.Media.ScaleTransform]::new($n/100,$n/100))
- $bg=[Windows.Media.LinearGradientBrush]::new([Windows.Media.ColorConverter]::ConvertFromString('#46DD99'),[Windows.Media.ColorConverter]::ConvertFromString('#0EAB73'),64)
- $g.DrawRoundedRectangle($bg,$null,[Windows.Rect]::new(3,3,94,94),24,24)
- $white=[Windows.Media.Brushes]::White
- $light=[Windows.Media.BrushConverter]::new().ConvertFromString('#A2F4CF')
- $ink=[Windows.Media.BrushConverter]::new().ConvertFromString('#17B779')
- if($kind -eq 0){
- $g.DrawGeometry($white,$null,[Windows.Media.Geometry]::Parse('M25 29 Q25 22 32 22 H72 Q76 22 76 28 V59 L56 79 H32 Q25 79 25 72 Z'))
- $g.DrawGeometry($light,$null,[Windows.Media.Geometry]::Parse('M56 79 V65 Q56 59 62 59 H76 Z'))
- $g.DrawRoundedRectangle($ink,$null,[Windows.Rect]::new(34,35,32,6),3,3)
- $g.DrawRoundedRectangle($ink,$null,[Windows.Rect]::new(34,48,21,6),3,3)
- }elseif($kind -eq 1){
- $g.DrawGeometry($white,$null,[Windows.Media.Geometry]::Parse('M18 77 L30 61 Q30 22 79 18 Q80 32 72 44 L59 48 L69 49 Q54 69 38 66 L28 79 Q25 83 18 77 Z'))
- $g.DrawGeometry($ink,$null,[Windows.Media.Geometry]::Parse('M29 65 Q46 41 68 30 Q51 43 35 68 Z'))
- }else{
- $g.DrawGeometry($white,$null,[Windows.Media.Geometry]::Parse('M16 44 L79 20 Q84 18 82 25 L64 79 Q63 82 59 79 L45 62 L69 33 L38 55 L17 49 Q12 47 16 44 Z'))
- $g.DrawGeometry($light,$null,[Windows.Media.Geometry]::Parse('M38 55 L69 33 L45 62 L39 74 Z'))
- }
+ $g.PushTransform([Windows.Media.ScaleTransform]::new($n/360,$n/360))
+ $g.DrawRoundedRectangle([Windows.Media.Brushes]::White,$null,[Windows.Rect]::new(9,9,342,342),80,80)
+
+ # Handwritten S, including the counter of the lower loop.
+ $ink=[Windows.Media.BrushConverter]::new().ConvertFromString('#079D13')
+ $mark=[Windows.Media.Geometry]::Parse(@"
+ M171 122
+ C184 106 170 104 150 117
+ C132 128 114 144 126 153
+ C136 161 161 174 169 190
+ C203 184 240 175 262 173
+ C275 172 278 183 267 186
+ C242 192 207 198 172 205
+ C166 244 106 289 65 285
+ C39 282 46 253 68 233
+ C89 214 122 199 145 194
+ C129 181 102 174 101 150
+ C99 123 158 81 184 88
+ C206 94 203 111 183 127
+ C176 133 168 128 171 122 Z
+ M147 211
+ C121 218 75 241 71 263
+ C87 269 136 237 147 211 Z
+"@)
+ $g.DrawGeometry($ink,$null,$mark)
+ $orange=[Windows.Media.BrushConverter]::new().ConvertFromString('#FF7900')
+ $g.DrawEllipse($orange,$null,[Windows.Point]::new(304,178),16,16)
  $g.Pop();$g.Close()
  $bmp=[Windows.Media.Imaging.RenderTargetBitmap]::new($n,$n,96,96,[Windows.Media.PixelFormats]::Pbgra32)
  $bmp.Render($v)
@@ -29,9 +38,9 @@ function New-SlipIconFrame([int]$n,[int]$kind) {
  return ,$ms.ToArray()
 }
 $frames=@{}
-$sizes=16,20,24,32,40,48,64,96,128,256
-foreach($n in $sizes){$frames[$n]=New-SlipIconFrame $n 0}
-foreach($i in 0..2){[IO.File]::WriteAllBytes("$PSScriptRoot/icon-$i.png",(New-SlipIconFrame 128 $i))}
+$sizes=16,20,24,32,40,48,56,64,70,84,96,98,112,128,140,168,256
+foreach($n in $sizes){$frames[$n]=New-SlipIconFrame $n}
+
 $b=[IO.BinaryWriter]::new([IO.File]::Create("$PSScriptRoot/slip.ico"))
 $b.Write([int16]0);$b.Write([int16]1);$b.Write([int16]$sizes.Count)
 $offset=6+16*$sizes.Count
