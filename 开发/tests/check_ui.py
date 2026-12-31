@@ -41,8 +41,8 @@ def capture(hwnd):
 
 
 @contextmanager
-def launch(exe, root):
-    proc = subprocess.Popen([exe], env=dict(os.environ, SLIP_DATA_DIR=str(root)))
+def launch(exe, root, *args):
+    proc = subprocess.Popen([exe, *args], env=dict(os.environ, SLIP_DATA_DIR=str(root)))
     wins = []
     try:
         def collect(w, _):

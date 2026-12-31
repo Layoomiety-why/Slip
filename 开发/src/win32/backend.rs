@@ -17,8 +17,7 @@ impl Library {
             .create(true)
             .truncate(false)
             .open(dir.join("slip.lock"))?;
-        lock.try_lock()
-            .map_err(|_| anyhow::anyhow!("笔记库正在使用中。请先关闭其他轻笺窗口。"))?;
+        lock.try_lock()?;
         Ok(Self {
             db: storage::Store::open(dir)?,
             dir: dir.to_owned(),

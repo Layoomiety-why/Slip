@@ -2,6 +2,7 @@
 mod backend;
 mod card_menu;
 mod input;
+mod instance;
 #[path = "../notes/mod.rs"]
 mod notes;
 mod picker;
@@ -1067,6 +1068,7 @@ unsafe extern "system" fn wnd(w: HWND, msg: u32, a: usize, b: isize) -> isize {
         }
         WM_ERASEBKGND => return 1,
         WM_DESTROY => {
+            instance::unpublish(w);
             PostQuitMessage(0);
             return 0;
         }
@@ -1251,7 +1253,8 @@ fn main() {
         // the connection after the handoff, and the lock stays with the library.
         let opening = std::thread::spawn(|| {
             let config = run_config()?;
-            Library::open(&config.dir).map(|lib| (config, lib))
+            let lib = Library::open(&config.dir);
+            Ok::<_, anyhow::Error>((config, lib))
         });
         let _ = windows::Win32::System::Com::CoInitializeEx(
             None,
@@ -1260,7 +1263,7 @@ fn main() {
         let process_id_ok = SetCurrentProcessExplicitAppUserModelID(wide(APP_ID).as_ptr()) >= 0;
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let m = GetModuleHandleW(null());
-        let name = wide("SlipDesktopUI");
+        let name = wide(instance::CLASS);
         let wc = WNDCLASSW {
             style: CS_DBLCLKS,
             hInstance: m,
@@ -1309,8 +1312,18 @@ fn main() {
         );
         rich::load();
         let (config, lib) = match opening.join().unwrap() {
-            Ok(pair) => pair,
-            Err(e) => {
+            Ok((config, Ok(lib))) => (config, lib),
+            Ok((config, Err(e))) if matches!(
+                e.downcast_ref::<std::fs::TryLockError>(),
+                Some(std::fs::TryLockError::WouldBlock)
+            ) => {
+                let toggle = std::env::args_os().skip(1).any(|arg| arg == "--toggle");
+                if !instance::activate(&config.dir, toggle) {
+                    alert("笔记库正在使用中。请先关闭其他轻笺窗口。");
+                }
+                return;
+            }
+            Ok((_, Err(e))) | Err(e) => {
                 alert(e);
                 return;
             }
@@ -1337,7 +1350,11 @@ fn main() {
         ShowWindow(w, SW_SHOWNORMAL);
         transitions(0);
         UpdateWindow(w);
+        if !config.measure && GetForegroundWindow() != w {
+            SetForegroundWindow(w);
+        }
         SetFocus(editor);
+        instance::publish(w, &config.dir);
         update::ready();
         SetTimer(w, 84, 1, None);
         if config.measure {
