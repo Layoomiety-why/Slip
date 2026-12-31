@@ -181,6 +181,22 @@ def library_menu(ui, out, name):
     assert not gui.IsWindow(popup)
 
 
+def check_hint(ui):
+    # Ignore the blinking caret and the first typed glyph.
+    def hint_visible():
+        time.sleep(.15)
+        area = ui.area(capture(ui.editor), 22, 0, 88, 26).convert("L")
+        low, high = area.getextrema()
+        return high - low > 65
+
+    assert gui.SendMessage(ui.editor, 14, 0, 0) == 0 and hint_visible()
+    gui.PostMessage(ui.editor, 258, ord("测"), 1)
+    assert not hint_visible()
+    gui.PostMessage(ui.editor, 256, 8, 1)
+    gui.PostMessage(ui.editor, 257, 8, 1)
+    assert hint_visible() and gui.SendMessage(ui.editor, 14, 0, 0) == 0
+
+
 def themes(exe, out):
     with tempfile.TemporaryDirectory(prefix="slip-theme-") as tmp:
         root = Path(tmp)
@@ -190,12 +206,14 @@ def themes(exe, out):
         with launch(exe, root) as ui:
             light = ui.image()
             assert light.getpixel((1, 1))[0] > 220
+            check_hint(ui)
             library_menu(ui, out, "light")
             assert light.getpixel((ui.px(ui.left-66), ui.px(ui.height-36))) == (255,)*3
             ui.click(ui.left-66, ui.height-36)
             time.sleep(.15)
             night = ui.image()
             assert night.getpixel((1, 1))[0] < 65
+            check_hint(ui)
             assert night.getpixel((ui.px(ui.left-34), ui.px(ui.height-36))) == (255,)*3
             library_menu(ui, out, "dark")
             assert capture(ui.editor).getpixel((10, 10))[0] < 65

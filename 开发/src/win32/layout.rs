@@ -412,6 +412,18 @@ impl App {
         let eh = ht + 60 + if photo { 62 } else { 0 };
         c.rect(x, y, w, eh, 12, 0xe2e2e2);
         c.rect(x + 1, y + 1, w - 2, eh - 2, 11, PAPER);
+        self.editor_photo = photo;
+        // The same RichEdit is reused for new notes and inline editing.
+        if self.editing == 0 {
+            windows_sys::Win32::UI::Shell::SetWindowSubclass(
+                self.editor,
+                Some(hint_proc),
+                2,
+                self.fonts.handles[0] as usize,
+            );
+        } else {
+            windows_sys::Win32::UI::Shell::RemoveWindowSubclass(self.editor, Some(hint_proc), 2);
+        }
         locate(
             self.editor,
             c,
@@ -629,7 +641,7 @@ impl App {
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| self.prefix());
-            let first = draft.lines().next().unwrap_or("现在的想法是…");
+            let first = draft.lines().next().unwrap_or(COMPOSE_HINT);
             c.text(
                 x + 17,
                 90,

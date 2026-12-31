@@ -123,6 +123,7 @@ struct App {
     random: i64,
     zoom: Option<String>,
     theme_slide: Option<Instant>,
+    editor_photo: bool,
     hover: Option<Act>,
     sel: Option<BTreeSet<usize>>,
     list: Vec<usize>,
@@ -183,7 +184,7 @@ impl App {
         let editor = make((ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL) as u32);
         rich::init(editor);
         let search = make(ES_AUTOHSCROLL as u32);
-        windows_sys::Win32::UI::Shell::SetWindowSubclass(search, Some(search_proc), 1, 0);
+        windows_sys::Win32::UI::Shell::SetWindowSubclass(search, Some(hint_proc), 1, 0);
         let mut app = Self {
             win,
             fonts,
@@ -214,6 +215,7 @@ impl App {
             random: 0,
             zoom: None,
             theme_slide: None,
+            editor_photo: false,
             hover: None,
             sel: None,
             list: vec![],
@@ -549,6 +551,39 @@ impl App {
             Act::Restore(i) => self.toggle(i, true),
         }
     }
+    unsafe fn invalidate_hover(&self, action: Option<&Act>) {
+        let Some(action) = action else { return };
+        let d = self.fonts.dpi;
+        for Hit(x, y, w, h, a) in &self.hits {
+            if a != action || *h <= 0 {
+                continue;
+            }
+            let (l, t, r, b) = match a {
+                Act::Go(_) | Act::Fold(_) if *x < self.left => (0, *y - 2, self.left, *y + h + 2),
+                Act::Sidebar => (*x - 72, *y - 2, *x + 142, 78),
+                Act::Select(_) => (*x, *y, *x + 40, *y + h),
+                Act::Save | Act::Shuffle | Act::Theme(_) => {
+                    (*x - 2, *y - 2, *x + w + 2, *y + h + 2)
+                }
+                _ => continue,
+            };
+            let rect = RECT {
+                left: px(l, d),
+                top: px(t, d),
+                right: px(r, d),
+                bottom: px(b, d),
+            };
+            InvalidateRect(self.win, &rect, 0);
+        }
+    }
+    unsafe fn hover_at(&mut self, next: Option<Act>) {
+        if self.hover == next {
+            return;
+        }
+        self.invalidate_hover(self.hover.as_ref());
+        self.invalidate_hover(next.as_ref());
+        self.hover = next;
+    }
     fn hit(&self, x: i32, y: i32) -> Option<Act> {
         self.hits
             .iter()
@@ -557,36 +592,59 @@ impl App {
             .map(|h| h.4.clone())
     }
 }
-unsafe extern "system" fn search_proc(
+const COMPOSE_HINT: &str = "现在的想法是...";
+unsafe extern "system" fn hint_proc(
     w: HWND,
     msg: u32,
     a: usize,
     b: isize,
     _id: usize,
-    _data: usize,
+    font: usize,
 ) -> isize {
     let result = windows_sys::Win32::UI::Shell::DefSubclassProc(w, msg, a, b);
-    if msg == WM_PAINT && GetWindowTextLengthW(w) == 0 && GetFocus() != w {
+    let editor = font != 0;
+    if msg == WM_PAINT
+        && GetWindowTextLengthW(w) == 0
+        && (if editor {
+            !input::composing(w)
+        } else {
+            GetFocus() != w
+        })
+    {
         let dc = GetDC(w);
         let old = SaveDC(dc);
         let mut r = std::mem::zeroed();
         GetClientRect(w, &mut r);
-        SelectObject(dc, SendMessageW(w, WM_GETFONT, 0, 0) as _);
+        SelectObject(
+            dc,
+            if editor {
+                font as _
+            } else {
+                SendMessageW(w, WM_GETFONT, 0, 0) as _
+            },
+        );
         SetBkMode(dc, TRANSPARENT as _);
-        SetTextColor(dc, rgb(0xaaaaaa));
+        SetTextColor(dc, rgb(if editor { GRAY } else { 0xaaaaaa }));
+        if editor {
+            r.left += px(2, GetDpiForWindow(w) as _);
+            r.bottom = px(26, GetDpiForWindow(w) as _);
+        }
         DrawTextW(
             dc,
-            wide("搜索").as_mut_ptr(),
+            wide(if editor { COMPOSE_HINT } else { "搜索" }).as_mut_ptr(),
             -1,
             &mut r,
             DT_SINGLELINE | DT_VCENTER,
         );
         RestoreDC(dc, old);
         ReleaseDC(w, dc);
-    } else if matches!(
-        msg,
-        WM_SETFOCUS | WM_KILLFOCUS | WM_SETTEXT | WM_CHAR | WM_CUT | WM_CLEAR
-    ) {
+    } else if (editor && matches!(msg, WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION))
+        || (!editor
+            && matches!(
+                msg,
+                WM_SETFOCUS | WM_KILLFOCUS | WM_SETTEXT | WM_CHAR | WM_CUT | WM_CLEAR
+            ))
+    {
         InvalidateRect(w, null(), 1);
     }
     result
@@ -631,10 +689,14 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
             let dc = BeginPaint(w, &mut ps);
             let mut r: RECT = std::mem::zeroed();
             GetClientRect(w, &mut r);
-            if r.right > 0 && r.bottom > 0 {
+            let dirty = ps.rcPaint;
+            let width = dirty.right - dirty.left;
+            let height = dirty.bottom - dirty.top;
+            if width > 0 && height > 0 {
                 let buffer = CreateCompatibleDC(dc);
-                let bmp = CreateCompatibleBitmap(dc, r.right, r.bottom);
+                let bmp = CreateCompatibleBitmap(dc, width, height);
                 let old = SelectObject(buffer, bmp);
+                SetViewportOrgEx(buffer, -dirty.left, -dirty.top, null_mut());
                 SetBkMode(buffer, TRANSPARENT as _);
                 let original = SelectObject(buffer, u.fonts.handles[0]);
                 let c = Canvas {
@@ -644,7 +706,10 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
                 };
                 u.layout_dirty = false;
                 u.draw(&c, dip(r.right, d), dip(r.bottom, d));
-                BitBlt(dc, 0, 0, r.right, r.bottom, buffer, 0, 0, SRCCOPY);
+                BitBlt(
+                    dc, dirty.left, dirty.top, width, height, buffer, dirty.left, dirty.top,
+                    SRCCOPY,
+                );
                 SelectObject(buffer, original);
                 SelectObject(buffer, old);
                 DeleteObject(bmp);
@@ -704,6 +769,20 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
                 if b as HWND == u.editor {
                     SetTimer(w, 81, 400, None);
                     PostMessageW(w, WM_APP + 2, 0, 0);
+                    InvalidateRect(u.editor, null(), 0);
+                    // Only relayout the parent if the compose box can change size.
+                    let text = read(u.editor);
+                    let mut client: RECT = std::mem::zeroed();
+                    let mut editor: RECT = std::mem::zeroed();
+                    GetClientRect(w, &mut client);
+                    GetWindowRect(u.editor, &mut editor);
+                    if !u.editor_photo
+                        && !text.contains("](slip:")
+                        && editor.bottom - editor.top
+                            == px(rich::height(u.editor, dip(client.bottom, d), &text), d)
+                    {
+                        return Some(0);
+                    }
                 }
                 if b as HWND == u.search {
                     SetTimer(w, 85, 100, None);
@@ -721,17 +800,34 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
             SetDCBrushColor(dc, rgb(col));
             return Some(GetStockObject(DC_BRUSH) as _);
         }
+        WM_SETCURSOR if a == w as usize && b as u16 == HTCLIENT as u16 => {
+            let mut p = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut p);
+            ScreenToClient(w, &mut p);
+            let shape = match u.hit(dip(p.x, d), dip(p.y, d)) {
+                Some(Act::Edit(_)) if u.zoom.is_none() && u.view != "@trash" => IDC_IBEAM,
+                Some(Act::Edit(_)) => IDC_ARROW,
+                Some(_) => IDC_HAND,
+                None => IDC_ARROW,
+            };
+            SetCursor(LoadCursorW(null_mut(), shape));
+            return Some(1);
+        }
         WM_MOUSEMOVE => {
             let (x, y) = point(w, b, false);
             let h = u.hit(x, y);
-            if h.is_some() {
-                SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+            if u.hover.is_none() && h.is_some() {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as _,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: w,
+                    dwHoverTime: 0,
+                };
+                TrackMouseEvent(&mut track);
             }
-            if u.hover != h {
-                u.hover = h;
-                redraw(w)
-            }
+            u.hover_at(h);
         }
+        windows_sys::Win32::UI::Controls::WM_MOUSELEAVE => u.hover_at(None),
         WM_MOUSEWHEEL => {
             let (x, _) = point(w, b, true);
             let diff = (a >> 16) as i16 as i32;
@@ -798,7 +894,7 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
                     KillTimer(w, 86);
                     u.theme_slide = None;
                 }
-                redraw(w);
+                u.invalidate_hover(Some(&Act::Theme(!dark())));
             }
             if a == 85 {
                 u.search_now();
@@ -810,7 +906,14 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
             if a == 84 {
                 KillTimer(w, 84);
                 u.index();
-                redraw(w);
+                if u.view == "@all" && !u.searching && !u.list.is_empty() {
+                    let mut sidebar = std::mem::zeroed();
+                    GetClientRect(w, &mut sidebar);
+                    sidebar.right = px(u.left, d);
+                    InvalidateRect(w, &sidebar, 0);
+                } else {
+                    redraw(w);
+                }
             }
             if a == 83 && u.benchmark {
                 u.exercise += 1;
@@ -1051,6 +1154,12 @@ unsafe fn identity(w: HWND) -> windows::core::Result<()> {
 fn main() {
     unsafe {
         let start = Instant::now();
+        // Overlap disk access with Win32 initialization. Only the UI thread uses
+        // the connection after the handoff, and the lock stays with the library.
+        let opening = std::thread::spawn(|| {
+            let config = run_config()?;
+            Library::open(&config.dir).map(|lib| (config, lib))
+        });
         let _ = windows::Win32::System::Com::CoInitializeEx(
             None,
             windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
@@ -1105,15 +1214,9 @@ fn main() {
             ICON_SMALL as _,
             LoadImageW(m, 1 as _, IMAGE_ICON, k(16), k(16), LR_SHARED) as _,
         );
-        let config = match run_config() {
-            Ok(c) => c,
-            Err(e) => {
-                alert(e);
-                return;
-            }
-        };
-        let lib = match Library::open(&config.dir) {
-            Ok(l) => l,
+        rich::load();
+        let (config, lib) = match opening.join().unwrap() {
+            Ok(pair) => pair,
             Err(e) => {
                 alert(e);
                 return;
@@ -1126,7 +1229,20 @@ fn main() {
         app.benchmark = config.measure;
         let editor = app.editor;
         UI.with(|cell| *cell.borrow_mut() = Some(app));
+        use windows_sys::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+        };
+        let transitions = |disabled: i32| {
+            DwmSetWindowAttribute(
+                w,
+                DWMWA_TRANSITIONS_FORCEDISABLED as _,
+                &disabled as *const _ as _,
+                4,
+            )
+        };
+        transitions(1);
         ShowWindow(w, SW_SHOWNORMAL);
+        transitions(0);
         UpdateWindow(w);
         SetFocus(editor);
         SetTimer(w, 84, 1, None);
