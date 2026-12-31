@@ -407,16 +407,17 @@ impl App {
         c.rect(x + 1, y + 1, w - 2, eh - 2, 11, PAPER);
         self.editor_photo = photo;
         // The same RichEdit is reused for new notes and inline editing.
-        if self.editing == 0 {
-            windows_sys::Win32::UI::Shell::SetWindowSubclass(
-                self.editor,
-                Some(hint_proc),
-                2,
-                self.fonts.handles[0] as usize,
-            );
-        } else {
-            windows_sys::Win32::UI::Shell::RemoveWindowSubclass(self.editor, Some(hint_proc), 2);
-        }
+        // Keep selection painting active in both modes. Only the hint is optional.
+        windows_sys::Win32::UI::Shell::SetWindowSubclass(
+            self.editor,
+            Some(hint_proc),
+            2,
+            if self.editing == 0 {
+                self.fonts.handles[0] as usize
+            } else {
+                0
+            },
+        );
         locate(
             self.editor,
             c,
@@ -498,9 +499,17 @@ impl App {
         let mut dx = 0;
         let mut y = start;
         let mut height = 24;
+        let id = self.notes[idx].id;
+        let mut card = selection::CardText::default();
+        let range = self
+            .selection
+            .as_ref()
+            .filter(|s| s.id == id)
+            .map_or(0..0, selection::Selection::range);
         for piece in &self.notes[idx].parts.clone() {
             match piece {
                 Piece::Break => {
+                    card.newline();
                     if dx > 0 {
                         dx = 0;
                         y += height + 9;
@@ -519,6 +528,7 @@ impl App {
                         c.rect(x + dx, y + 3, size, 18, 8, 0xedf2ff);
                         highlight(c, x + dx + 6, y, &s, 1, &self.words);
                         c.text(x + dx + 6, y + 12, &s, 1, BLUE);
+                        card.run(c, x + dx + 6, y, size - 12, &s, 1, &range);
                         self.hits.push(Hit(x + dx, y, size, 24, Act::Go(t.clone())));
                     }
                     dx += size;
@@ -528,6 +538,7 @@ impl App {
                         y += height;
                         dx = 0
                     }
+                    card.newline();
                     if draw {
                         self.ensure_pic(id);
                     }
@@ -589,6 +600,7 @@ impl App {
                                 font,
                                 if *style == 4 { BLUE } else { INK },
                             );
+                            card.run(c, x + dx, y, width, run, font, &range);
                         }
                         dx += width;
                         rest = &rest[len..];
@@ -600,10 +612,14 @@ impl App {
                 }
             }
         }
+        if draw {
+            self.cards.insert(id, card);
+        }
         y - start + if dx > 0 { height } else { -9 }
     }
     pub unsafe fn draw(&mut self, c: &Canvas, w: i32, h: i32) {
         self.hits.clear();
+        self.cards.clear();
         c.rect(0, 0, w, h, 0, BG);
         self.left = if self.collapsed {
             16

@@ -117,6 +117,7 @@ impl App {
     pub unsafe fn load(&mut self, append: bool) {
         let q = self.query();
         if !append {
+            self.clear_selection();
             self.searching = !q.search.trim().is_empty();
             self.words = q
                 .search

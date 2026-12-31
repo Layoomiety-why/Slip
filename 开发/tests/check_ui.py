@@ -243,6 +243,34 @@ def check_hint(ui):
     assert hint_visible() and gui.SendMessage(ui.editor, 14, 0, 0) == 0
 
 
+def check_card_selection(exe):
+    blue = (51, 103, 209)
+    with tempfile.TemporaryDirectory(prefix="slip-read-") as tmp:
+        root = Path(tmp)
+        seed(root, ["朋友要是没来派对，你会很失望\nhttps://example.org/api/mail"])
+        with launch(exe, root) as ui:
+            top = gui.GetWindowRect(ui.editor)[1]
+            def drag(x, y, end_x, end_y):
+                for msg, a, b in [(513, x, y), (512, end_x, end_y), (514, end_x, end_y)]:
+                    gui.PostMessage(ui.w, msg, int(msg != 514), ui.px(ui.left+a) | (ui.px(b) << 16))
+                    time.sleep(.08)
+                assert gui.GetWindowRect(ui.editor)[1] == top
+                return ui.area(capture(ui.w), ui.left+10, 220, 300, 80)
+
+            def height(im):
+                return sum(blue in im.crop((0, y, im.width, y+1)).getdata() for y in range(im.height))
+
+            assert abs(height(drag(72, 239, 212, 239))-ui.px(25)) <= 1
+            assert abs(height(drag(185, 272, 72, 239))-2*ui.px(25)) <= 2
+            ui.click(ui.left+70, 239, True)
+            assert gui.GetWindowRect(ui.editor)[1] > top
+            gui.SendMessage(ui.editor, 177, 4, 14)
+            time.sleep(.2)
+            if user.GetSysColor(13) == 0xD77800 and user.GetSysColor(14) == 0xFFFFFF:
+                assert abs(height(capture(ui.editor))-ui.px(25)) <= 1
+    print("Card drag, reverse selection and inline editing OK")
+
+
 def check_selection(exe):
     from itertools import groupby
     if user.GetSysColor(13) != 0xD77800 or user.GetSysColor(14) != 0xFFFFFF:
@@ -326,6 +354,7 @@ if __name__ == "__main__":
     parser.add_argument("--screenshots", type=Path)
     args = parser.parse_args()
     exe = args.exe.resolve(strict=True)
+    check_card_selection(exe)
     check_selection(exe)
     themes(exe, args.screenshots)
     assert all([compare(exe, text) for text in ("dj", "dfd", "轻笺中文", "Ab9中文42")]), "Font mismatch"

@@ -7,6 +7,7 @@ mod notes;
 mod picker;
 mod probe;
 mod rich;
+mod selection;
 mod settings;
 #[path = "../storage/mod.rs"]
 mod storage;
@@ -111,6 +112,8 @@ struct App {
     more: bool,
     fold: BTreeSet<String>,
     pinned: BTreeSet<String>,
+    cards: HashMap<usize, selection::CardText>,
+    selection: Option<selection::Selection>,
     hits: Vec<Hit>,
     scroll: i32,
     side: i32,
@@ -196,6 +199,8 @@ impl App {
             fonts,
             editor,
             search,
+            cards: HashMap::new(),
+            selection: None,
             notes: Vec::new(),
             pics: HashMap::new(),
             view: "@all".into(),
@@ -644,13 +649,16 @@ unsafe extern "system" fn hint_proc(
     msg: u32,
     a: usize,
     b: isize,
-    _id: usize,
+    id: usize,
     font: usize,
 ) -> isize {
-    if font != 0 && msg == WM_PAINT && rich::paint_selection(w) {
+    if id == 2 && msg == WM_PAINT && rich::paint_selection(w) {
         return 0;
     }
     let result = windows_sys::Win32::UI::Shell::DefSubclassProc(w, msg, a, b);
+    if id == 2 && font == 0 {
+        return result;
+    }
     let editor = font != 0;
     if msg == WM_PAINT
         && GetWindowTextLengthW(w) == 0
@@ -794,7 +802,16 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
             u.picker.hide();
             redraw(w)
         }
-        WM_MOVE | WM_LBUTTONDOWN | WM_ACTIVATEAPP => {
+        WM_LBUTTONDOWN => {
+            u.picker.hide();
+            let (x, y) = point(w, b, false);
+            u.start_selection(x, y);
+            return None;
+        }
+        WM_CAPTURECHANGED if u.selection.as_ref().is_some_and(|s| s.dragging) => {
+            u.clear_selection();
+        }
+        WM_MOVE | WM_ACTIVATEAPP => {
             u.picker.hide();
             return None;
         }
@@ -864,6 +881,9 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
         }
         WM_MOUSEMOVE => {
             let (x, y) = point(w, b, false);
+            if u.drag_selection(x, y, false) {
+                return Some(0);
+            }
             let h = u.hit(x, y);
             if u.hover.is_none() && h.is_some() {
                 let mut track = TRACKMOUSEEVENT {
@@ -903,6 +923,10 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
                 u.skip_release = true;
             }
             let (x, y) = point(w, b, false);
+            if msg == WM_LBUTTONUP && u.drag_selection(x, y, true) {
+                return Some(0);
+            }
+            u.clear_selection();
             if u.zoom.take().is_some() {
                 u.focus_editor();
             } else if let Some(act) = u.hit(x, y) {
@@ -1065,6 +1089,18 @@ unsafe fn key(u: &mut App, msg: &MSG) -> bool {
             u.act(Act::Settings, false, false);
         }
         return true;
+    }
+    if u.selection.is_some() && !matches!(k, VK_CONTROL | VK_SHIFT | VK_MENU) {
+        if ctrl && k == VK_C {
+            if let Some(text) = u.selected_text() {
+                copy_text(u.win, text);
+            }
+            return true;
+        }
+        u.clear_selection();
+        if k == VK_ESCAPE {
+            return true;
+        }
     }
     let e = GetFocus();
     let shift = GetKeyState(VK_SHIFT as _) < 0;
@@ -1316,6 +1352,7 @@ fn main() {
             if msg.message == WM_LBUTTONDOWN && msg.hwnd != w {
                 UI.with(|cell| {
                     if let Some(u) = cell.borrow_mut().as_mut() {
+                        u.clear_selection();
                         if msg.hwnd != u.picker.hwnd {
                             u.picker.hide();
                         }

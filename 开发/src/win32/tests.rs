@@ -520,3 +520,45 @@ fn batch_trash_and_restore() -> anyhow::Result<()> {
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+#[test]
+fn reading_selection() -> anyhow::Result<()> {
+    let dir = fixture("正文选区");
+    unsafe {
+        let win = host();
+        let mut app = App::init(win, Library::open(&dir)?);
+        set(app.editor, "前缀**加粗**测试 #标签\n第二行");
+        app.save();
+        let dc = CreateCompatibleDC(null_mut());
+        let d = app.fonts.dpi;
+        let bmp = CreateBitmap(px(1180, d), px(780, d), 1, 32, null());
+        let old = SelectObject(dc, bmp);
+        let c = Canvas {
+            dc,
+            d,
+            f: app.fonts.handles.clone(),
+        };
+        app.draw(&c, 1180, 780);
+        let Hit(x, y, _, _, _) = *app
+            .hits
+            .iter()
+            .find(|h| matches!(h.4, Act::Edit(_)))
+            .unwrap();
+        let left = x + 16;
+        let first = y + 58;
+        app.start_selection(left + c.width("前缀", 0), first);
+        assert!(app.drag_selection(left + c.width("第二", 0), first + 33, true));
+        assert_eq!(app.selected_text(), Some("加粗测试 #标签\r\n第二"));
+        app.start_selection(left + c.width("第二", 0), first + 33);
+        app.drag_selection(left, first, true);
+        assert_eq!(app.selected_text(), Some("前缀加粗测试 #标签\r\n第二"));
+        app.clear_selection();
+        assert_eq!(app.selected_text(), None);
+        SelectObject(dc, old);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        drop(app);
+        DestroyWindow(win);
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
