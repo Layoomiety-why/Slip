@@ -243,6 +243,33 @@ def check_hint(ui):
     assert hint_visible() and gui.SendMessage(ui.editor, 14, 0, 0) == 0
 
 
+def check_selection(exe):
+    from itertools import groupby
+    if user.GetSysColor(13) != 0xD77800 or user.GetSysColor(14) != 0xFFFFFF:
+        return  # Custom Windows selection palette
+    blue = (51, 103, 209)
+    with tempfile.TemporaryDirectory(prefix="slip-selection-") as tmp, launch(exe, tmp) as ui:
+        for night in (False, True):
+            if night:
+                ui.click(ui.left-66, ui.height-36)
+                time.sleep(.2)
+            e = ui.editor
+            for text in ("中文测试 #标签\r\nhttps://example.org", "换行" * (gui.GetClientRect(e)[2] // ui.px(20))):
+                gui.SendMessage(e, 12, 0, text)
+                time.sleep(.2)
+                gui.SendMessage(e, 177, 0, -1)
+                time.sleep(.15)
+                im = capture(e)
+                rows = [blue in im.crop((0, y, im.width, y+1)).getdata() for y in range(im.height)]
+                bands = [len(list(group)) for active, group in groupby(rows) if active]
+                assert len(bands) >= 2 and all(abs(n-ui.px(25)) <= 1 for n in bands), bands
+                assert (255, 255, 255) in im.crop((0, 0, ui.px(40), ui.px(23))).getdata()
+                gui.SendMessage(e, 177, 0, 0)
+                time.sleep(.15)
+                assert blue not in capture(e).getdata()
+    print("Selection, paragraphs, wrapping and deselection OK")
+
+
 def themes(exe, out):
     with tempfile.TemporaryDirectory(prefix="slip-theme-") as tmp:
         root = Path(tmp)
@@ -299,5 +326,6 @@ if __name__ == "__main__":
     parser.add_argument("--screenshots", type=Path)
     args = parser.parse_args()
     exe = args.exe.resolve(strict=True)
+    check_selection(exe)
     themes(exe, args.screenshots)
     assert all([compare(exe, text) for text in ("dj", "dfd", "轻笺中文", "Ab9中文42")]), "Font mismatch"

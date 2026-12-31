@@ -289,7 +289,7 @@ pub unsafe fn copy_text(hwnd: HWND, s: &str) {
     CloseClipboard();
 }
 
-fn header(w: i32, h: i32) -> BITMAPINFO {
+pub(super) fn header(w: i32, h: i32) -> BITMAPINFO {
     let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
     bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as _;
     bi.bmiHeader.biWidth = w;

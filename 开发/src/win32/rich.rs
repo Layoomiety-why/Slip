@@ -42,6 +42,8 @@ pub unsafe fn init(e: HWND) {
     // second font when a CJK keyboard is active.
     let flags = SendMessageW(e, EM_GETLANGOPTIONS, 0, 0);
     SendMessageW(e, EM_SETLANGOPTIONS, 0, flags & !(IMF_DUALFONT as isize));
+    let opaque = SES_EX_NOACETATESELECTION;
+    SendMessageW(e, EM_SETEDITSTYLEEX, opaque as _, opaque as _);
     defaults(e);
     SendMessageW(e, EM_SETEVENTMASK, 0, ENM_CHANGE as _);
     background(e);
@@ -224,4 +226,84 @@ pub unsafe fn fit_caret(e: HWND) {
             SetCaretPos(r.left, top);
         }
     });
+}
+
+// Keep RichEdit responsible for shaping, wrapping and selection boundaries.
+pub unsafe fn paint_selection(e: HWND) -> bool {
+    use windows_sys::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_LINEINDEX};
+    if GetFocus() != e || input::composing(e) {
+        return false;
+    }
+    let mut sel = CHARRANGE::default();
+    SendMessageW(e, EM_EXGETSEL, 0, &mut sel as *mut _ as _);
+    if sel.cpMin == sel.cpMax {
+        return false;
+    }
+
+    // Leave custom system palettes (including high contrast) intact.
+    let blue = GetSysColor(COLOR_HIGHLIGHT).swap_bytes() >> 8;
+    if blue != 0x0078d7 || GetSysColor(COLOR_HIGHLIGHTTEXT) != WHITE {
+        return false;
+    }
+    let mut r = std::mem::zeroed();
+    GetClientRect(e, &mut r);
+    let (w, h) = (r.right, r.bottom);
+    if w <= 0 || h <= 0 {
+        return false;
+    }
+    let mem = CreateCompatibleDC(null_mut());
+    if mem.is_null() {
+        return false;
+    }
+    let mut bits = null_mut();
+    let bmp = CreateDIBSection(mem, &header(w, h), DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if bmp.is_null() {
+        DeleteDC(mem);
+        return false;
+    }
+    let old = SelectObject(mem, bmp);
+    let mut ps = std::mem::zeroed();
+    let dc = BeginPaint(e, &mut ps);
+    SendMessageW(e, WM_PRINTCLIENT, mem as _, PRF_CLIENT as _);
+    GdiFlush();
+    let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), w as usize * h as usize);
+    let paper = rgb(PAPER).swap_bytes() >> 8;
+    let height = px(25, GetDpiForWindow(e) as _);
+
+    // Visual lines include soft wraps. Stop at the next line even when
+    // paragraph spacing differs, and keep the origin of a clipped first line.
+    let line_top = |line: isize| {
+        let index = SendMessageW(e, EM_LINEINDEX, line as _, 0);
+        if index < 0 {
+            return h;
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        SendMessageW(e, WM_USER + 38, &mut pt as *mut _ as _, index);
+        pt.y.min(h)
+    };
+    let mut line = SendMessageW(e, EM_GETFIRSTVISIBLELINE, 0, 0).max(0);
+    let mut top = line_top(line);
+    while top < h {
+        line += 1;
+        let bottom = line_top(line);
+        if bottom <= top {
+            break;
+        }
+        for y in top.max(0)..bottom {
+            let color = if y - top < height { 0x3367d1 } else { paper };
+            let start = y as usize * w as usize;
+            for pixel in &mut pixels[start..start + w as usize] {
+                if *pixel & WHITE == blue {
+                    *pixel = color;
+                }
+            }
+        }
+        top = bottom;
+    }
+    BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+    EndPaint(e, &ps);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    DeleteObject(bmp);
+    true
 }

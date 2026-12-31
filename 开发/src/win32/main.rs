@@ -647,6 +647,9 @@ unsafe extern "system" fn hint_proc(
     _id: usize,
     font: usize,
 ) -> isize {
+    if font != 0 && msg == WM_PAINT && rich::paint_selection(w) {
+        return 0;
+    }
     let result = windows_sys::Win32::UI::Shell::DefSubclassProc(w, msg, a, b);
     let editor = font != 0;
     if msg == WM_PAINT
