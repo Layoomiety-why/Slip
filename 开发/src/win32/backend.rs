@@ -47,6 +47,16 @@ pub fn stamp(ms: i64) -> String {
         .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_default()
 }
+// Older tag pages inserted a blank line after a single prefilled tag.
+// Only adapt the editor text. Never migrate the database on open.
+pub fn editor_text(raw: &str) -> std::borrow::Cow<'_, str> {
+    if let Some((first, rest)) = raw.split_once("\n\n") {
+        if !rest.starts_with('\n') && matches!(notes::chunks(first).as_slice(), [(_, true)]) {
+            return format!("{first}\n{rest}").into();
+        }
+    }
+    raw.into()
+}
 impl App {
     pub fn index(&mut self) {
         self.picker.recent=self.lib.db.0.prepare("SELECT tag FROM tags JOIN notes ON notes.id=note WHERE trash=0 GROUP BY tag ORDER BY max(created) DESC LIMIT 12").and_then(|mut q|q.query_map([],|r|r.get(0))?.collect()).unwrap_or_default();
@@ -224,7 +234,7 @@ impl App {
             || self
                 .notes
                 .iter()
-                .any(|n| n.id == self.editing && n.body == s)
+                .any(|n| n.id == self.editing && editor_text(&n.body) == s)
         {
             ""
         } else {
@@ -241,7 +251,7 @@ impl App {
                 .flatten()
                 .unwrap_or_else(|| self.prefix())
         };
-        set(self.editor, &draft);
+        set(self.editor, &editor_text(&draft));
         self.refresh();
         self.layout_dirty = true;
     }

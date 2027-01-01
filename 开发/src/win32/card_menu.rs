@@ -309,41 +309,9 @@ impl App {
         SetFocus(w);
     }
 }
-unsafe extern "system" fn rename_proc(w: HWND, msg: u32, a: usize, b: isize) -> isize {
-    match msg {
-        WM_INITDIALOG => {
-            SetWindowLongPtrW(w, GWLP_USERDATA, b);
-            let edit = GetDlgItem(w, 1001);
-            set(edit, &*(b as *const String));
-            SendMessageW(edit, EM_SETSEL, 0, -1);
-            1
-        }
-        WM_COMMAND if matches!(a & 0xffff, 1 | 2) => {
-            let id = a & 0xffff;
-            if id == 1 {
-                let text = read(GetDlgItem(w, 1001));
-                let name = text.trim();
-                if name.is_empty() || !name.chars().all(|c| notes::word(c) && c != '/') {
-                    MessageBoxW(
-                        w,
-                        wide("请输入单级名称，可用文字、数字、下划线和短横线。").as_ptr(),
-                        wide("重命名标签").as_ptr(),
-                        MB_OK,
-                    );
-                    return 1;
-                }
-                *(GetWindowLongPtrW(w, GWLP_USERDATA) as *mut String) = name.to_owned();
-            }
-            EndDialog(w, id as isize);
-            1
-        }
-        _ => 0,
-    }
-}
-
 impl App {
     pub unsafe fn tag_menu(&mut self, tag: &str, pin: bool) {
-        self.menu_tag = tag.into();
+        self.menu_tag = (tag.into(), pin);
         self.popup(
             Act::TagMenu(tag.into(), pin),
             vec![
@@ -358,7 +326,7 @@ impl App {
         );
     }
     pub unsafe fn tag_choice(&mut self, choice: isize) {
-        let old = std::mem::take(&mut self.menu_tag);
+        let (old, pin) = std::mem::take(&mut self.menu_tag);
         let Some(&count) = self.tags.get(&old) else {
             return;
         };
@@ -366,29 +334,14 @@ impl App {
             self.act(Act::PinTag(old), false, false);
             return;
         }
-        let new = if choice == 2 {
-            let mut name = old.rsplit('/').next().unwrap().to_owned();
-            let answer = DialogBoxParamW(
-                GetModuleHandleW(null()),
-                101 as _,
-                self.win,
-                Some(rename_proc),
-                &mut name as *mut String as isize,
-            );
-            if answer == -1 {
-                alert("无法打开重命名窗口");
-            }
-            if answer != 1 {
-                return;
-            }
-            if let Some((parent, _)) = old.rsplit_once('/') {
-                name = format!("{parent}/{name}");
-            }
-            if name == old {
-                return;
-            }
-            Some(name)
-        } else {
+        if choice == 2 {
+            self.picker.hide();
+            self.rename_error = "";
+            set(self.rename, old.rsplit('/').next().unwrap());
+            self.renaming = Some((old, pin));
+            return;
+        }
+        if choice == 3 {
             let question = format!("从 {count} 条笔记中移除 #{old}？\n\n保留笔记及其他内容。子标签将提升一级，与同名标签合并。");
             if MessageBoxW(
                 self.win,
@@ -399,10 +352,52 @@ impl App {
             {
                 return;
             }
-            None
+            self.apply_tag_change(old, None);
+        }
+    }
+
+    pub unsafe fn finish_rename(&mut self, commit: bool) -> bool {
+        let Some((old, _)) = self.renaming.clone() else {
+            return true;
         };
+        let text = read(self.rename);
+        let leaf = text.trim();
+        let new = old
+            .rsplit_once('/')
+            .map_or_else(|| leaf.to_owned(), |(p, _)| format!("{p}/{leaf}"));
+        if commit && new != old {
+            self.rename_error = if leaf.is_empty() {
+                "不能为空"
+            } else if !leaf.chars().all(|c| notes::word(c) && c != '/') {
+                "名称无效"
+            } else if self.tags.contains_key(&new) {
+                "名称重复"
+            } else {
+                ""
+            };
+            if !self.rename_error.is_empty() {
+                SetFocus(self.rename);
+                redraw(self.win);
+                return false;
+            }
+            if !self.apply_tag_change(old, Some(new)) {
+                return false;
+            }
+        }
+        self.renaming = None;
+        self.rename_error = "";
+        let focused = GetFocus() == self.rename;
+        ShowWindow(self.rename, SW_HIDE);
+        if focused {
+            self.focus_editor();
+        }
+        redraw(self.win);
+        true
+    }
+
+    unsafe fn apply_tag_change(&mut self, old: String, new: Option<String>) -> bool {
         if !self.remember() || ok(self.lib.db.change_tag(&old, new.as_deref())).is_none() {
-            return;
+            return false;
         }
         self.view =
             notes::change_path(&self.view, &old, new.as_deref()).unwrap_or_else(|| "@all".into());
@@ -425,5 +420,6 @@ impl App {
         } else {
             self.reset();
         }
+        true
     }
 }

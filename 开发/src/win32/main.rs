@@ -142,7 +142,10 @@ struct App {
     daycounts: BTreeMap<String, usize>,
     count: usize,
     untagged: i64,
-    menu_tag: String,
+    menu_tag: (String, bool),
+    rename: HWND,
+    renaming: Option<(String, bool)>,
+    rename_error: &'static str,
     days: i64,
     wheel_delta: i32,
     layout_dirty: bool,
@@ -199,6 +202,8 @@ impl App {
         let editor = make((ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL) as u32);
         rich::init(editor);
         let search = make(ES_AUTOHSCROLL as u32);
+        let rename = make(ES_AUTOHSCROLL as u32);
+        ShowWindow(rename, SW_HIDE);
         windows_sys::Win32::UI::Shell::SetWindowSubclass(search, Some(hint_proc), 1, 0);
         let mut app = Self {
             win,
@@ -240,7 +245,10 @@ impl App {
             daycounts: BTreeMap::new(),
             count: 0,
             untagged: 0,
-            menu_tag: String::new(),
+            menu_tag: Default::default(),
+            rename,
+            renaming: None,
+            rename_error: "",
             days: 0,
             wheel_delta: 0,
             layout_dirty: true,
@@ -398,7 +406,7 @@ impl App {
                     let raw = ok(self.lib.db.draft(&self.key()))
                         .flatten()
                         .unwrap_or_else(|| n.body.clone());
-                    set(self.editor, &raw);
+                    set(self.editor, &backend::editor_text(&raw));
                     SendMessageW(self.editor, EM_SETSEL, 0, 0);
                     self.layout_dirty = true;
                     self.focus_editor();
@@ -799,7 +807,7 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
         WM_DPICHANGED => {
             let rect = &*(b as *const RECT);
             let f = Fonts::new((a & 65535) as _);
-            for e in [u.search, u.editor] {
+            for e in [u.search, u.editor, u.rename] {
                 SendMessageW(e, WM_SETFONT, f.handles[0] as _, 1);
             }
             u.fonts = f;
@@ -820,6 +828,10 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
         WM_SIZE => {
             u.picker.hide();
             redraw(w)
+        }
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN if u.renaming.is_some() => {
+            u.skip_release = !u.finish_rename(true);
+            return Some(0);
         }
         WM_LBUTTONDOWN => {
             u.picker.hide();
@@ -849,6 +861,20 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
         card_menu::CHOOSE => {
             u.act(Act::Choose(a, b), false, false);
             redraw(w);
+        }
+        x if x == WM_APP + 8 => {
+            if u.renaming.is_some() && GetFocus() != u.rename {
+                u.finish_rename(true);
+            }
+        }
+        WM_COMMAND if b as HWND == u.rename => {
+            if (a >> 16) == EN_KILLFOCUS as usize && u.renaming.is_some() {
+                PostMessageW(w, WM_APP + 8, 0, 0);
+            }
+            if (a >> 16) == EN_CHANGE as usize && !u.rename_error.is_empty() {
+                u.rename_error = "";
+                redraw(w);
+            }
         }
         WM_COMMAND => {
             if (a >> 16) == EN_KILLFOCUS as usize {
@@ -881,7 +907,7 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
             let dc = a as HDC;
-            let search = b as HWND == u.search;
+            let search = b as HWND == u.search || b as HWND == u.rename;
             let col = if search { 0xebebeb } else { PAPER };
             let fg = INK;
             SetTextColor(dc, rgb(fg));
@@ -923,6 +949,9 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
         WM_MOUSEWHEEL if u.settings.open => return Some(0),
         WM_MOUSEWHEEL => {
             let (x, _) = point(w, b, true);
+            if u.renaming.is_some() && x < u.left {
+                return Some(0);
+            }
             let diff = (a >> 16) as i16 as i32;
             if !u.picker.rows.is_empty() {
                 u.picker.step(-diff.signum());
@@ -942,7 +971,7 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
             redraw(w)
         }
         WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONUP => {
-            if msg == WM_LBUTTONUP && std::mem::take(&mut u.skip_release) {
+            if msg != WM_LBUTTONDBLCLK && std::mem::take(&mut u.skip_release) {
                 return Some(0);
             }
             if msg == WM_LBUTTONDBLCLK {
@@ -1133,6 +1162,21 @@ unsafe fn key(u: &mut App, msg: &MSG) -> bool {
     let shift = GetKeyState(VK_SHIFT as _) < 0;
     if input::composing(e) || k == VK_PROCESSKEY {
         return false;
+    }
+    if e == u.rename {
+        match k {
+            VK_RETURN | VK_TAB => {
+                u.finish_rename(true);
+            }
+            VK_ESCAPE => {
+                u.finish_rename(false);
+            }
+            VK_A if ctrl => {
+                SendMessageW(e, EM_SETSEL, 0, -1);
+            }
+            _ => return false,
+        }
+        return true;
     }
     if !u.picker.rows.is_empty() {
         match k {

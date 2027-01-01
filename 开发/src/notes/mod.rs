@@ -140,7 +140,7 @@ impl View {
         if self.tag().is_empty() {
             String::new()
         } else {
-            format!("#{}\n\n", self.tag())
+            format!("#{}\n", self.tag())
         }
     }
 }

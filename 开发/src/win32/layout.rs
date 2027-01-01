@@ -240,9 +240,48 @@ impl App {
                 let menu = Act::TagMenu(t.clone(), pin);
                 let on = self.view == *t;
                 let hot = self.hover.as_ref() == Some(&act) || self.hover.as_ref() == Some(&menu);
+                let editing = self
+                    .renaming
+                    .as_ref()
+                    .is_some_and(|(path, p)| path == t && *p == pin);
+                if editing && (y < 0 || y + 31 > h) && h >= 31 {
+                    self.side = (self.side + y - y.clamp(0, h - 31)).max(0);
+                    self.max_side = self.max_side.max(self.side);
+                    self.layout_dirty = true;
+                    return;
+                }
                 if y + 32 > 0 && y < h {
                     if depth > 0 {
                         c.rect(l + 7, y, 1, 32, 0, 0xe9e9e9)
+                    }
+                    if editing {
+                        let error = self.rename_error;
+                        let extra = if error.is_empty() {
+                            0
+                        } else {
+                            c.width(error, 1) + 8
+                        };
+                        c.rect(x - 5, y, r - x + 13, 31, 9, 0xebebeb);
+                        c.text(x + 2, y + 15, "#", 8, GRAY);
+                        if extra > 0 {
+                            c.text(r - extra + 8, y + 15, error, 1, 0xff5050);
+                        }
+                        let first = IsWindowVisible(self.rename) == 0;
+                        locate(
+                            self.rename,
+                            c,
+                            x + 28,
+                            y + 5,
+                            (r - x - 28 - extra).max(18),
+                            21,
+                            true,
+                        );
+                        if first {
+                            SetFocus(self.rename);
+                            SendMessageW(self.rename, EM_SETSEL, 0, -1);
+                        }
+                        y += 32;
+                        continue;
                     }
                     if hot || on {
                         c.rect(

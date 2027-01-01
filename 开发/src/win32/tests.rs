@@ -40,6 +40,9 @@ fn interactions() -> anyhow::Result<()> {
         app.act(Act::Save, false, false);
         let id = app.notes[0].id;
         app.act(Act::Edit(id), false, true);
+        assert_eq!(read(app.editor), "#计划/读书\n初稿");
+        assert!(app.remember());
+        assert!(app.lib.db.draft(&app.key())?.is_none());
         set(app.editor, "#计划/读书\n\n**更新**");
         app.save();
         set(app.search, "更新");
@@ -48,9 +51,11 @@ fn interactions() -> anyhow::Result<()> {
         set(app.search, "初稿");
         app.refresh();
         assert!(app.list.is_empty());
+        MoveWindow(app.editor, 0, 0, 720, 180, 0);
         app.act(Act::Go("计划".into()), false, false);
         assert_eq!(app.list.len(), 1);
-        assert_eq!(read(app.editor), "#计划\n\n");
+        assert_eq!(read(app.editor), "#计划\n");
+        assert_eq!(SendMessageW(app.editor, EM_GETLINECOUNT, 0, 0), 2);
         app.toggle(id, true);
         assert!(app.list.is_empty());
         app.act(Act::Go("@trash".into()), false, false);
@@ -480,6 +485,32 @@ fn sidebar_and_small_walk() -> anyhow::Result<()> {
         for dy in [9, 15, 21] {
             assert_ne!(GetPixel(dc, x, y + dy), GetPixel(dc, x, y + dy + 3));
         }
+        app.menu_tag = ("工作/会议".into(), false);
+        app.tag_choice(2);
+        app.draw(&c, 1180, 780);
+        assert_eq!(read(app.rename), "会议");
+        assert_eq!(
+            SendMessageW(
+                app.rename,
+                windows_sys::Win32::UI::Controls::EM_GETSEL,
+                0,
+                0
+            ),
+            2 << 16
+        );
+        set(app.rename, "");
+        assert!(!app.finish_rename(true));
+        assert!(app.finish_rename(false));
+        app.menu_tag = ("工作/会议".into(), false);
+        app.tag_choice(2);
+        set(app.rename, "周会");
+        assert!(app.finish_rename(true));
+        assert!(app.tags.contains_key("工作/周会"));
+        app.lib
+            .db
+            .write_draft("new:工作/周会", "#工作/周会\n\n旧草稿\n\n下一段")?;
+        app.act(Act::Go("工作/周会".into()), false, false);
+        assert_eq!(read(app.editor), "#工作/周会\n旧草稿\n\n下一段");
         SelectObject(dc, old);
         DeleteObject(bmp);
         DeleteDC(dc);
@@ -579,4 +610,19 @@ fn reading_selection() -> anyhow::Result<()> {
     }
     std::fs::remove_dir_all(dir)?;
     Ok(())
+}
+
+#[test]
+fn legacy_tag_spacing() {
+    use backend::editor_text;
+    assert_eq!(editor_text("#A/子\n\n正文\n\n段落"), "#A/子\n正文\n\n段落");
+    for s in [
+        "# 标题\n\n段落",
+        "正文\n\n段落",
+        "#A\n\n\n空行",
+        "#A #B\n\n正文",
+        "#A\n正文",
+    ] {
+        assert_eq!(editor_text(s), s);
+    }
 }
