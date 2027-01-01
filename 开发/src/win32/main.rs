@@ -939,8 +939,7 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
             let dc = a as HDC;
-            let search = b as HWND == u.search || b as HWND == u.rename;
-            let col = if search { 0xebebeb } else { PAPER };
+            let col = if b as HWND == u.rename { 0xebebeb } else { PAPER };
             let fg = INK;
             SetTextColor(dc, rgb(fg));
             SetBkColor(dc, rgb(col));

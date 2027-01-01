@@ -93,6 +93,10 @@ fn icon(c: &Canvas, x: i32, y: i32, i: i32, color: u32) {
     }
 }
 pub(super) unsafe fn locate(e: HWND, c: &Canvas, x: i32, y: i32, w: i32, h: i32, show: bool) {
+    locate_pixels(e, c.k(x), c.k(y), c.k(w), c.k(h), show);
+}
+
+unsafe fn locate_pixels(e: HWND, x: i32, y: i32, w: i32, h: i32, show: bool) {
     if !show {
         if IsWindowVisible(e) != 0 {
             ShowWindow(e, SW_HIDE);
@@ -106,15 +110,15 @@ pub(super) unsafe fn locate(e: HWND, c: &Canvas, x: i32, y: i32, w: i32, h: i32,
         y: old.top,
     };
     ScreenToClient(GetParent(e), &mut pt);
-    if (pt.x, pt.y, old.right - old.left, old.bottom - old.top) != (c.k(x), c.k(y), c.k(w), c.k(h))
+    if (pt.x, pt.y, old.right - old.left, old.bottom - old.top) != (x, y, w, h)
     {
         SetWindowPos(
             e,
             null_mut(),
-            c.k(x),
-            c.k(y),
-            c.k(w),
-            c.k(h),
+            x,
+            y,
+            w,
+            h,
             SWP_NOZORDER | SWP_NOACTIVATE,
         );
     }
@@ -517,10 +521,11 @@ impl App {
             self.hits.push(Hit(dx - 3, 18, 20, 23, Act::Menu(0)));
         }
         RestoreDC(c.dc, old);
-        c.rect(box_x, 12, 255, 36, 13, 0xebebeb);
-        c.rect(box_x + 12, 23, 14, 14, 8, GRAY);
-        c.rect(box_x + 14, 25, 10, 10, 6, 0xebebeb);
-        c.poly(box_x + 23, 34, &[(0, 0), (5, 5)], GRAY, false);
+        c.rect(box_x, 12, 255, 36, 12, 0xe2e2e2);
+        c.rect(box_x + 1, 13, 253, 34, 11, PAPER);
+        c.rect(box_x + 11, 23, 12, 12, 6, GRAY);
+        c.rect(box_x + 13, 25, 8, 8, 4, PAPER);
+        c.poly(box_x + 21, 33, &[(0, 0), (4, 4)], GRAY, false);
         if self.searching {
             c.text(right - 29, 30, "×", 6, GRAY);
             self.hits.push(Hit(right - 36, 13, 28, 34, Act::Clear));
@@ -528,13 +533,17 @@ impl App {
             c.text(right - 44, 73, "筛选", 1, GRAY);
             self.hits.push(Hit(right - 57, 56, 56, 32, Act::Filter));
         }
-        locate(
+        // Single-line EDIT draws at the top. Center the actual font in device pixels.
+        let old_font = SelectObject(c.dc, self.fonts.handles[0] as _);
+        let mut metrics: TEXTMETRICW = std::mem::zeroed();
+        GetTextMetricsW(c.dc, &mut metrics);
+        SelectObject(c.dc, old_font);
+        locate_pixels(
             self.search,
-            c,
-            box_x + 34,
-            20,
-            if self.searching { 179 } else { 206 },
-            21,
+            c.k(box_x + 32),
+            c.k(30) - metrics.tmHeight / 2,
+            c.k(if self.searching { 181 } else { 208 }),
+            metrics.tmHeight,
             self.zoom.is_none() && !self.settings.open && !self.tagging,
         );
     }
