@@ -57,6 +57,21 @@ pub fn editor_text(raw: &str) -> std::borrow::Cow<'_, str> {
     }
     raw.into()
 }
+// RichEdit counts UTF-16 units and one character per paragraph break.
+pub fn edit_position(body: &str, end: usize, text: &str) -> usize {
+    let Some(prefix) = body.get(..end) else { return 0 };
+    let normalized = editor_text(prefix);
+    if text.strip_prefix(normalized.as_ref()).is_some_and(|rest| {
+        rest.is_empty() || rest.starts_with('\n') || body[end..].starts_with(|c| c != '\n')
+    }) {
+        return normalized.encode_utf16().count();
+    }
+    // A restored draft can differ from the displayed note.
+    let line = normalized.bytes().filter(|&b| b == b'\n').count();
+    let end = text.match_indices('\n').nth(line).map_or(text.len(), |(i, _)| i);
+    text[..end].encode_utf16().count()
+}
+
 impl App {
     pub fn index(&mut self) {
         self.picker.recent=self.lib.db.0.prepare("SELECT tag FROM tags JOIN notes ON notes.id=note WHERE trash=0 GROUP BY tag ORDER BY max(created) DESC LIMIT 12").and_then(|mut q|q.query_map([],|r|r.get(0))?.collect()).unwrap_or_default();

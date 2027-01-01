@@ -304,6 +304,26 @@ impl App {
         DestroyMenu(m);
         id
     }
+    unsafe fn edit_note(&mut self, id: usize, click_y: Option<i32>) {
+        if !self.remember() {
+            return;
+        }
+        let Some(n) = self.notes.iter().find(|n| n.id == id) else {
+            return;
+        };
+        self.editing = id;
+        let draft = ok(self.lib.db.draft(&self.key())).flatten();
+        let text = backend::editor_text(draft.as_deref().unwrap_or(&n.body));
+        let pos = click_y
+            .and_then(|y| self.cards.get(&id)?.edit_end(&n.body, y))
+            .map_or(0, |end| backend::edit_position(&n.body, end, &text));
+        set(self.editor, &text);
+        SendMessageW(self.editor, EM_SETSEL, pos, pos as _);
+        SendMessageW(self.editor, windows_sys::Win32::UI::Controls::EM_SCROLLCARET, 0, 0);
+        self.layout_dirty = true;
+        self.focus_editor();
+    }
+
     unsafe fn act(&mut self, a: Act, right: bool, dbl: bool) {
         if self.zoom.take().is_some() {
             self.layout_dirty = true;
@@ -407,20 +427,7 @@ impl App {
                 if self.sel.is_some() {
                     self.act(Act::Select(i), false, false)
                 } else if dbl && self.view != "@trash" {
-                    if !self.remember() {
-                        return;
-                    }
-                    let Some(n) = self.notes.iter().find(|n| n.id == i) else {
-                        return;
-                    };
-                    self.editing = i;
-                    let raw = ok(self.lib.db.draft(&self.key()))
-                        .flatten()
-                        .unwrap_or_else(|| n.body.clone());
-                    set(self.editor, &backend::editor_text(&raw));
-                    SendMessageW(self.editor, EM_SETSEL, 0, 0);
-                    self.layout_dirty = true;
-                    self.focus_editor();
+                    self.edit_note(i, None);
                 }
             }
             Act::Menu(i) => {
@@ -1033,7 +1040,13 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
                         _ => {}
                     }
                 } else {
-                    u.act(act, msg == WM_RBUTTONUP, msg == WM_LBUTTONDBLCLK)
+                    if let (WM_LBUTTONDBLCLK, Act::Edit(id)) = (msg, &act) {
+                        if u.sel.is_none() && u.view != "@trash" {
+                            u.edit_note(*id, Some(y));
+                        }
+                    } else {
+                        u.act(act, msg == WM_RBUTTONUP, false)
+                    }
                 }
             }
             redraw(w);

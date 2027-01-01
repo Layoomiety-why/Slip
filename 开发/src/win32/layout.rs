@@ -711,7 +711,7 @@ impl App {
             }
         }
         let body_parts = self.notes[idx].parts[skip..].to_vec();
-        for piece in &body_parts {
+        for (part, piece) in body_parts.iter().enumerate() {
             match piece {
                 Piece::Break => {
                     card.newline();
@@ -733,6 +733,7 @@ impl App {
                         c.rect(x + dx, y + 3, size, 18, 8, 0xedf2ff);
                         highlight(c, x + dx + 6, y, &s, 1, &self.words);
                         c.text(x + dx + 6, y + 12, &s, 1, BLUE);
+                        card.row(y, self.notes[idx].starts[skip + part]);
                         card.run(c, x + dx + 6, y, size - 12, &s, 1, &range);
                         self.hits.push(Hit(x + dx, y, size, 24, Act::Go(t.clone())));
                     }
@@ -805,6 +806,7 @@ impl App {
                                 font,
                                 if *style == 4 { BLUE } else { INK },
                             );
+                            card.row(y, self.notes[idx].starts[skip + part] + s.len() - rest.len());
                             card.run(c, x + dx, y, width, run, font, &range);
                         }
                         dx += width;

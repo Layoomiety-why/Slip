@@ -14,9 +14,25 @@ struct Run {
 pub(super) struct CardText {
     text: String,
     runs: Vec<Run>,
+    rows: Vec<(i32, usize)>,
 }
 
 impl CardText {
+    pub fn row(&mut self, y: i32, start: usize) {
+        if self.rows.last().map(|r| r.0) != Some(y) {
+            self.rows.push((y, start));
+        }
+    }
+
+    pub fn edit_end(&self, body: &str, y: i32) -> Option<usize> {
+        let (i, &(_, start)) = self.rows.iter().enumerate()
+            .min_by_key(|(_, (top, _))| (y - top - 12).abs())?;
+        let tail = body.get(start..)?;
+        let end = start + tail.find('\n').unwrap_or(tail.len());
+        // A soft wrap ends at the start of the next visible row.
+        Some(self.rows.get(i + 1).map_or(end, |&(_, next)| next.min(end)))
+    }
+
     pub fn newline(&mut self) {
         if !self.text.is_empty() && !self.text.ends_with('\n') {
             self.text.push_str("\r\n");

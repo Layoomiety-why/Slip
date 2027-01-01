@@ -19,6 +19,8 @@ pub struct Note {
     pub trash: bool,
 
     pub parts: Vec<Piece>,
+    // Markdown byte offset for each rendered piece.
+    pub starts: Vec<usize>,
 }
 impl Note {
     // Only promote an entire line of plain tags, never Markdown or an inline tag.
@@ -46,12 +48,13 @@ impl Note {
     pub fn parse(&mut self, body: String) {
         self.body = body;
         self.parts.clear();
+        self.starts.clear();
 
         let mut code = false;
         let mut img = false;
         let mut style = 0;
         let mut list = vec![];
-        for ev in crate::notes::markdown(&self.body) {
+        for (ev, span) in crate::notes::markdown(&self.body).into_offset_iter() {
             match ev {
                 Event::Start(Tag::Image { dest_url, .. }) => {
                     img = true;
@@ -104,7 +107,10 @@ impl Note {
                 }
                 Event::Code(t) => self.parts.push(Piece::Text(t.to_string(), 3)),
                 Event::Text(t) if code => {
+                    let mut pos = span.start;
                     for line in t.lines() {
+                        self.starts.extend([pos, pos + line.len()]);
+                        pos += line.len() + 1;
                         self.parts.push(Piece::Text(line.into(), 3));
                         self.parts.push(Piece::Break)
                     }
@@ -113,7 +119,10 @@ impl Note {
                     self.parts.push(Piece::Text(t.into_string(), style))
                 }
                 Event::Text(t) => {
+                    let mut pos = span.start;
                     for (text, tag) in crate::notes::chunks(&t) {
+                        self.starts.push(pos);
+                        pos += text.len();
                         self.parts.push(if tag {
                             Piece::Tag(text[1..].into())
                         } else {
@@ -123,6 +132,7 @@ impl Note {
                 }
                 _ => {}
             }
+            self.starts.resize(self.parts.len(), span.start);
         }
     }
     pub fn has_img(&self) -> bool {

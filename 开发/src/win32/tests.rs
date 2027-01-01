@@ -625,6 +625,15 @@ fn reading_selection() -> anyhow::Result<()> {
         assert_eq!(app.selected_text(), Some("前缀加粗测试 #标签\r\n第二"));
         app.clear_selection();
         assert_eq!(app.selected_text(), None);
+        let id = app.notes[0].id;
+        let body = &app.notes[0].body;
+        let card = &app.cards[&id];
+        assert_eq!(card.edit_end(body, first), body.find('\n'));
+        assert_eq!(card.edit_end(body, first + 33), Some(body.len()));
+        app.edit_note(id, Some(first + 33));
+        let pos = SendMessageW(app.editor, windows_sys::Win32::UI::Controls::EM_GETSEL, 0, 0);
+        assert_eq!(pos & 65535, read(app.editor).encode_utf16().count() as isize);
+        assert_eq!(pos >> 16, pos & 65535);
         SelectObject(dc, old);
         DeleteObject(bmp);
         DeleteDC(dc);
@@ -633,6 +642,22 @@ fn reading_selection() -> anyhow::Result<()> {
     }
     std::fs::remove_dir_all(dir)?;
     Ok(())
+}
+
+#[test]
+fn clicked_row_end() {
+    let body = "#标签\n\n😀一二三四\n下一行";
+    let text = backend::editor_text(body);
+    let mut card = selection::CardText::default();
+    card.row(0, body.find('😀').unwrap());
+    card.row(0, body.find('一').unwrap());
+    card.row(24, body.find('三').unwrap());
+    card.row(57, body.find('下').unwrap());
+    for (y, prefix) in [(12, "#标签\n😀一二"), (36, "#标签\n😀一二三四"), (69, text.as_ref())] {
+        let end = card.edit_end(body, y).unwrap();
+        assert_eq!(backend::edit_position(body, end, &text), prefix.encode_utf16().count());
+    }
+    assert_eq!(backend::edit_position("a\nb", 1, "abc\nb"), 3);
 }
 
 #[test]
