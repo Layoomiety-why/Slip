@@ -12,6 +12,16 @@ fn icon(c: &Canvas, x: i32, y: i32, i: i32, color: u32) {
                     }
                 }
             }
+            1 => {
+                c.poly(
+                    x,
+                    y,
+                    &[(1, 1), (9, 1), (16, 8), (8, 16), (1, 9), (1, 1)],
+                    color,
+                    false,
+                );
+                c.rect(x + 4, y + 4, 3, 3, 2, color);
+            }
             2 => {
                 c.rect(x + 1, y, 6, 9, 3, color);
                 c.rect(x + 3, y + 10, 5, 3, 2, color);
@@ -182,8 +192,22 @@ impl App {
             c.text(l + 28, at + 15, name, 0, color);
             this.hits.push(Hit(l - 7, at, r - l + 15, 31, a));
         };
-        for (i, v, n) in [(0, "@all", "全部笔记"), (2, "@rand", "随机漫步")] {
+        for (i, v, n) in [
+            (0, "@all", "全部笔记"),
+            (1, "@untagged", "无标签"),
+            (2, "@rand", "随机漫步"),
+        ] {
             nav(self, y, v, n, i);
+            if v == "@untagged" {
+                let num = self.untagged.to_string();
+                c.text(
+                    r - c.width(&num, 1) - 5,
+                    y + 15,
+                    &num,
+                    1,
+                    if self.view == v { WHITE } else { GRAY },
+                );
+            }
             y += 32;
         }
         y += 29;
@@ -212,9 +236,10 @@ impl App {
                 } else {
                     t.rsplit('/').next().unwrap()
                 };
-                let act = Act::Go(t.clone());
+                let act = Act::TagRow(t.clone(), pin);
+                let menu = Act::TagMenu(t.clone(), pin);
                 let on = self.view == *t;
-                let hot = self.hover.as_ref() == Some(&act);
+                let hot = self.hover.as_ref() == Some(&act) || self.hover.as_ref() == Some(&menu);
                 if y + 32 > 0 && y < h {
                     if depth > 0 {
                         c.rect(l + 7, y, 1, 32, 0, 0xe9e9e9)
@@ -232,14 +257,30 @@ impl App {
                     let col = if on { WHITE } else { 0x222222 };
                     c.text(x + 2, y + 15, "#", 8, col);
                     let save = SaveDC(c.dc);
-                    IntersectClipRect(c.dc, 0, 0, c.k(r - 25), c.k(h));
+                    let num = count.to_string();
+                    let nw = c.width(&num, 1);
+                    IntersectClipRect(c.dc, 0, 0, c.k(r - (nw + 10).max(25)), c.k(h));
                     c.text(x + 28, y + 15, name, 0, col);
                     RestoreDC(c.dc, save);
-                    if hot || on {
-                        let num = count.to_string();
-                        c.text(r - c.width(&num, 1) - 5, y + 15, &num, 1, col)
+                    if hot {
+                        if self.hover.as_ref() == Some(&menu) {
+                            c.rect(
+                                r - 20,
+                                y + 3,
+                                25,
+                                25,
+                                7,
+                                if on { 0x179864 } else { 0xdddddd },
+                            );
+                        }
+                        for dy in [8, 14, 20] {
+                            c.rect(r - 9, y + dy, 3, 3, 2, col);
+                        }
+                    } else {
+                        c.text(r - nw - 5, y + 15, &num, 1, if on { WHITE } else { GRAY })
                     }
                     self.hits.push(Hit(x - 4, y, r - x + 12, 31, act));
+                    self.hits.push(Hit(r - 21, y, 28, 31, menu));
                     if !pin && self.tags.keys().any(|a| a.starts_with(&format!("{t}/"))) {
                         let open = !self.fold.contains(t);
                         let act = Act::Fold(t.clone());

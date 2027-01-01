@@ -7,6 +7,7 @@ pub struct Store(pub Connection);
 #[derive(Default)]
 pub struct Stats {
     pub count: i64,
+    pub untagged: i64,
     pub first: i64,
     pub tags: Vec<(String, i64)>,
     pub days: BTreeMap<String, i64>,
@@ -109,7 +110,10 @@ impl Store {
         {
             let mut update = tx.prepare("UPDATE notes SET trash=1 WHERE id=? AND trash=0")?;
             for &id in ids {
-                ensure!(update.execute([id as i64])? == 1, "笔记已变化，本次未删除任何笔记");
+                ensure!(
+                    update.execute([id as i64])? == 1,
+                    "笔记已变化，本次未删除任何笔记"
+                );
             }
         }
         tx.commit()?;
@@ -124,6 +128,77 @@ impl Store {
             },
             [id],
         )?;
+        Ok(())
+    }
+    pub fn change_tag(&mut self, old: &str, new: Option<&str>) -> Result<()> {
+        let tx = self.0.transaction()?;
+        if let Some(name) = new {
+            ensure!(
+                tags(&format!("#{name}")).contains(name) && !name.contains(' '),
+                "标签名称无效"
+            );
+            ensure!(
+                !tx.prepare(
+                    "SELECT 1 FROM tags JOIN notes ON notes.id=note WHERE trash=0 AND tag=?"
+                )?
+                .exists([name])?,
+                "同级已有此标签"
+            );
+        }
+        let mut query =
+            tx.prepare("SELECT id,body FROM notes JOIN tags ON note=id WHERE trash=0 AND tag=?")?;
+        let rows = query
+            .query_map([old], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(query);
+        for (id, body) in rows {
+            let updated = change_body(&body, old, new)?;
+            ensure!(updated != body, "标签索引与正文不一致，操作已取消");
+            tx.execute("UPDATE notes SET body=? WHERE id=?", params![updated, id])?;
+            tx.execute("DELETE FROM tags WHERE note=?", [id])?;
+            for tag in tags(&updated) {
+                tx.execute("INSERT INTO tags VALUES(?,?)", params![tag, id])?;
+            }
+        }
+        let mut query = tx.prepare("SELECT tag FROM favorites")?;
+        let pins = query
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(query);
+        for pin in pins {
+            let next = change_path(&pin, old, new);
+            if next.as_ref() == Some(&pin) {
+                continue;
+            }
+            tx.execute("DELETE FROM favorites WHERE tag=?", [&pin])?;
+            if let Some(t) = next {
+                tx.execute("INSERT OR IGNORE INTO favorites VALUES(?)", [t])?;
+            }
+        }
+        let mut query = tx.prepare("SELECT name,body FROM drafts")?;
+        let drafts = query
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(query);
+        for (key, body) in drafts {
+            let dest = key
+                .strip_prefix("new:")
+                .map(|t| format!("new:{}", change_path(t, old, new).unwrap_or_default()))
+                .unwrap_or_else(|| key.clone());
+            let updated = change_body(&body, old, new)?;
+            if key != dest {
+                ensure!(
+                    !tx.prepare("SELECT 1 FROM drafts WHERE name=?")?
+                        .exists([&dest])?,
+                    "目标页也有草稿，请先保存草稿再操作"
+                );
+            }
+            tx.execute(
+                "UPDATE drafts SET name=?,body=? WHERE name=?",
+                params![dest, updated, key],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
     pub fn favorite(&self, t: &str) -> Result<()> {
@@ -164,6 +239,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         Ok(Stats {
             count,
+            untagged: self.0.query_row("SELECT count(*) FROM notes WHERE trash=0 AND NOT EXISTS (SELECT 1 FROM tags WHERE note=notes.id)", [], |r| r.get(0))?,
             first,
             tags,
             days,
@@ -187,6 +263,9 @@ impl Store {
             "pin DESC,created DESC,id DESC"
         };
         let mut sql=" FROM notes WHERE trash=? AND created>=? AND (?='' OR id IN (SELECT note FROM tags WHERE tag=?)) AND (?='' OR date(created/1000,'unixepoch','localtime')=?) AND (?=0 OR instr(body,'](slip:')>0)".to_string();
+        if q.view == View::Untagged {
+            sql.push_str(" AND NOT EXISTS (SELECT 1 FROM tags WHERE note=notes.id)");
+        }
         let mut args: Vec<rusqlite::types::Value> = vec![
             (q.view == View::Trash).into(),
             q.since.into(),
@@ -268,5 +347,51 @@ fn paging_and_pinning() -> Result<()> {
     ids.dedup();
     assert_eq!(ids.len(), 42);
     assert_eq!(store.stats()?.tags[0].1, 42);
+    Ok(())
+}
+
+#[test]
+fn manage_tags() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(SCHEMA)?;
+    let mut store = Store(db);
+    let id = store.save(0, "#父/子 #父 #父母 文本 ", "")?;
+    let code = "`#父` [#父](url)\n\n~~~\n#父\n~~~";
+    store.save(0, code, "")?;
+    let trash = store.save(0, "#父 回收", "")?;
+    store.toggle(trash, true)?;
+    store.favorite("父/子")?;
+    store.write_draft("new:父/子", "#父/子 草稿")?;
+    store.save(0, "#父 唯一", "")?;
+    let mut q = Query {
+        view: View::Untagged,
+        ..Default::default()
+    };
+    assert_eq!(store.stats()?.untagged, 1);
+    assert_eq!(store.list(&q, 10, 0)?[0].body, code);
+    assert!(store.change_tag("父", Some("父母")).is_err());
+    store.change_tag("父", Some("新"))?;
+    assert_eq!(store.favorites()?, ["新/子"]);
+    assert_eq!(
+        store.stats()?.tags.iter().find(|p| p.0 == "新").unwrap().1,
+        2
+    );
+    store.write_draft("new:子", "冲突")?;
+    assert!(store.change_tag("新", None).is_err());
+    assert_eq!(store.favorites()?, ["新/子"]);
+    store.write_draft("new:子", "")?;
+    store.change_tag("新", None)?;
+    assert_eq!(store.favorites()?, ["子"]);
+    assert_eq!(store.draft("new:子")?.as_deref(), Some("#子 草稿"));
+    assert_eq!(store.stats()?.untagged, 2);
+    q.search = "唯一".into();
+    assert_eq!(store.list(&q, 10, 0)?.len(), 1);
+    store.toggle(trash, true)?;
+    let all = store.list(&Query::default(), 10, 0)?;
+    assert_eq!(
+        all.iter().find(|n| n.id == id).unwrap().body,
+        "#子  #父母 文本"
+    );
+    assert_eq!(all.iter().find(|n| n.id == trash).unwrap().body, "#父 回收");
     Ok(())
 }

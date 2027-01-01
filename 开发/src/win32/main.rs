@@ -80,6 +80,8 @@ enum Act {
     Shuffle,
     Fold(String),
     PinTag(String),
+    TagRow(String, bool),
+    TagMenu(String, bool),
     Save,
     Cancel,
     Edit(usize),
@@ -139,6 +141,8 @@ struct App {
     tags: BTreeMap<String, usize>,
     daycounts: BTreeMap<String, usize>,
     count: usize,
+    untagged: i64,
+    menu_tag: String,
     days: i64,
     wheel_delta: i32,
     layout_dirty: bool,
@@ -235,6 +239,8 @@ impl App {
             tags: BTreeMap::new(),
             daycounts: BTreeMap::new(),
             count: 0,
+            untagged: 0,
+            menu_tag: String::new(),
             days: 0,
             wheel_delta: 0,
             layout_dirty: true,
@@ -285,6 +291,10 @@ impl App {
             return;
         }
         if right {
+            if let Act::TagMenu(t, pin) | Act::TagRow(t, pin) = &a {
+                self.tag_menu(t, *pin);
+                return;
+            }
             if let Act::Go(t) = a {
                 if !t.starts_with('@')
                     && self.menu(&[if self.pinned.contains(&t) {
@@ -300,8 +310,9 @@ impl App {
         }
         let shuffle = a == Act::Shuffle;
         match a {
-            Act::Go(_) | Act::Shuffle => {
-                let v = if let Act::Go(v) = a {
+            Act::TagMenu(t, pin) => self.tag_menu(&t, pin),
+            Act::TagRow(..) | Act::Go(_) | Act::Shuffle => {
+                let v = if let Act::Go(v) | Act::TagRow(v, _) = a {
                     v
                 } else {
                     "@rand".into()
@@ -611,7 +622,11 @@ impl App {
                 continue;
             }
             let (l, t, r, b) = match a {
-                Act::Go(_) | Act::Fold(_) if *x < self.left => (0, *y - 2, self.left, *y + h + 2),
+                Act::TagRow(..) | Act::TagMenu(..) | Act::Go(_) | Act::Fold(_)
+                    if *x < self.left =>
+                {
+                    (0, *y - 2, self.left, *y + h + 2)
+                }
                 Act::Sidebar => (*x - 72, *y - 2, *x + 142, 78),
                 Act::Select(_) => (*x, *y, *x + 40, *y + h),
                 Act::Settings
@@ -825,6 +840,10 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
         }
         card_menu::LIBRARY_CHOOSE => {
             ok(u.library_action(b));
+            redraw(w);
+        }
+        card_menu::TAG_CHOOSE => {
+            u.tag_choice(b);
             redraw(w);
         }
         card_menu::CHOOSE => {
@@ -1319,10 +1338,12 @@ fn main() {
         rich::load();
         let (config, lib) = match opening.join().unwrap() {
             Ok((config, Ok(lib))) => (config, lib),
-            Ok((config, Err(e))) if matches!(
-                e.downcast_ref::<std::fs::TryLockError>(),
-                Some(std::fs::TryLockError::WouldBlock)
-            ) => {
+            Ok((config, Err(e)))
+                if matches!(
+                    e.downcast_ref::<std::fs::TryLockError>(),
+                    Some(std::fs::TryLockError::WouldBlock)
+                ) =>
+            {
                 let toggle = std::env::args_os().skip(1).any(|arg| arg == "--toggle");
                 if !instance::activate(&config.dir, toggle) {
                     alert("笔记库正在使用中。请先关闭其他轻笺窗口。");

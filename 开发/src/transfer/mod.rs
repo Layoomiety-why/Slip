@@ -126,7 +126,14 @@ fn round_trip() -> Result<()> {
     assert_eq!(rows[0].body, body);
     assert!(rows[0].pin);
     assert_eq!(rows[0].time, created);
+    b.change_tag("中文", Some("项目"))?;
+    b.change_tag("项目/二", None)?;
+    q.view = View::Tag("项目".into());
+    let rows = b.list(&q, 20, 0)?;
+    assert_eq!(rows[0].time, created);
+    assert!(rows[0].pin);
     let file = b.export(&root, &rows)?;
+    assert!(fs::read_to_string(&file)?.contains("#项目/一"));
     assert!(fs::read_to_string(&file)?.contains("images/1.png"));
     assert_eq!(
         image::open(file.parent().unwrap().join("images/1.png"))?.height(),

@@ -462,6 +462,24 @@ fn sidebar_and_small_walk() -> anyhow::Result<()> {
         app.draw(&c, 1180, 780);
         assert_eq!(app.notes.len(), 4);
         assert!(!app.hits.iter().any(|h| h.4 == Act::Shuffle));
+        app.lib.db.save(0, "#工作/会议 记录", "")?;
+        app.index();
+        app.act(Act::Go("@untagged".into()), false, false);
+        app.draw(&c, 1180, 780);
+        assert_eq!((app.untagged, app.notes.len()), (4, 4));
+        let row = Act::TagRow("工作/会议".into(), false);
+        let Hit(x, y, _, _, _) = *app.hits.iter().find(|h| h.4 == row).unwrap();
+        assert_eq!(app.hit(x + 30, y + 15), Some(row.clone()));
+        app.hover_at(Some(row));
+        app.draw(&c, 1180, 780);
+        let x = app.left - 28;
+        assert_eq!(
+            app.hit(x, y + 15),
+            Some(Act::TagMenu("工作/会议".into(), false))
+        );
+        for dy in [9, 15, 21] {
+            assert_ne!(GetPixel(dc, x, y + dy), GetPixel(dc, x, y + dy + 3));
+        }
         SelectObject(dc, old);
         DeleteObject(bmp);
         DeleteDC(dc);

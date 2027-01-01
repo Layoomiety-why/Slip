@@ -53,6 +53,7 @@ impl App {
         self.heights.clear();
         if let Some(stats) = ok(self.lib.db.stats()) {
             self.count = stats.count as usize;
+            self.untagged = stats.untagged;
             self.days = if stats.count == 0 {
                 0
             } else {
@@ -81,6 +82,7 @@ impl App {
     pub fn current_view(&self) -> View {
         match self.view.as_str() {
             "@all" => View::All,
+            "@untagged" => View::Untagged,
             "@rand" => View::Random(self.random.max(1)),
             "@trash" => View::Trash,
             v if v.starts_with('@') => View::Day(v[1..].to_owned()),

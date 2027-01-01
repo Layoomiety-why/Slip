@@ -32,30 +32,74 @@ pub fn chunks(s: &str) -> Vec<(&str, bool)> {
 }
 pub fn tags(s: &str) -> BTreeSet<String> {
     let mut all = BTreeSet::new();
-    let mut skip = false;
-    for ev in markdown(s) {
+    visit_tags(s, |mut tag, _| loop {
+        all.insert(tag.to_string());
+        if let Some((p, _)) = tag.rsplit_once('/') {
+            tag = p
+        } else {
+            break;
+        }
+    });
+    all
+}
+
+fn visit_tags(s: &str, mut visit: impl FnMut(&str, usize)) {
+    let mut skip = 0;
+    for (ev, range) in markdown(s).into_offset_iter() {
         match ev {
-            Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. }) => skip = true,
-            Event::End(TagEnd::CodeBlock | TagEnd::Link | TagEnd::Image) => skip = false,
-            Event::Text(text) if !skip => {
+            Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. }) => skip += 1,
+            Event::End(TagEnd::CodeBlock | TagEnd::Link | TagEnd::Image) => skip -= 1,
+            Event::Text(text) if skip == 0 => {
+                let mut pos = range.start;
                 for (t, is_tag) in chunks(&text) {
                     if is_tag {
-                        let mut tag = &t[1..];
-                        loop {
-                            all.insert(tag.to_string());
-                            if let Some((p, _)) = tag.rsplit_once('/') {
-                                tag = p
-                            } else {
-                                break;
-                            }
-                        }
+                        let tag = &t[1..];
+                        visit(tag, pos);
                     }
+                    pos += t.len();
                 }
             }
             _ => {}
         }
     }
-    all
+}
+
+pub fn change_path(path: &str, old: &str, new: Option<&str>) -> Option<String> {
+    if path == old {
+        return new.map(str::to_owned);
+    }
+    if let Some(child) = path.strip_prefix(old).and_then(|s| s.strip_prefix('/')) {
+        let parent = new.or_else(|| old.rsplit_once('/').map(|p| p.0));
+        return Some(parent.map_or_else(|| child.into(), |p| format!("{p}/{child}")));
+    }
+    Some(path.to_owned())
+}
+
+// Replace only source spans reported by the Markdown parser. Keep all other bytes intact.
+pub fn change_body(body: &str, old: &str, new: Option<&str>) -> anyhow::Result<String> {
+    let mut result = String::new();
+    let mut start = 0;
+    let mut valid = true;
+    visit_tags(body, |tag, pos| {
+        let replacement = change_path(tag, old, new);
+        if replacement.as_deref() == Some(tag) {
+            return;
+        }
+        let end = pos + 1 + tag.len();
+        if pos < start || body.get(pos..end).and_then(|t| t.strip_prefix('#')) != Some(tag) {
+            valid = false;
+            return;
+        }
+        result.push_str(&body[start..pos]);
+        if let Some(t) = replacement {
+            result.push('#');
+            result.push_str(&t);
+        }
+        start = end;
+    });
+    anyhow::ensure!(valid, "无法安全定位标签，未修改笔记");
+    result.push_str(&body[start..]);
+    Ok(result)
 }
 #[derive(Clone, Default, Debug)]
 pub struct Note {
@@ -68,6 +112,7 @@ pub struct Note {
 pub enum View {
     #[default]
     All,
+    Untagged,
     Tag(String),
     Day(String),
     Random(i64),
@@ -76,6 +121,7 @@ pub enum View {
 impl View {
     pub fn title(&self) -> String {
         match self {
+            Self::Untagged => "无标签".into(),
             Self::All => "全部笔记".into(),
             Self::Tag(t) => t.replace('/', "  /  "),
             Self::Day(d) => d.clone(),
@@ -110,4 +156,19 @@ pub struct Query {
 fn tag_rules() {
     let t = tags("# 标题\n\n#中国/读书 #中国/读书 `#ignore`\n\n```\n#skip\n```");
     assert_eq!(t.into_iter().collect::<Vec<_>>(), ["中国", "中国/读书"]);
+}
+
+#[test]
+fn rewrite_only_markdown_tags() -> anyhow::Result<()> {
+    let extra = "。#甲乙 （#甲/乙/丙） [#甲](url) ![#甲](slip:1) `#甲`\n\n~~~\n#甲\n~~~";
+    let body = format!("中文 **#甲** #甲{extra}");
+    assert_eq!(
+        change_body(&body, "甲", Some("新"))?,
+        format!("中文 **#新** #新{}", extra.replacen("#甲/乙", "#新/乙", 1))
+    );
+    assert_eq!(
+        change_body(&body, "甲/乙", None)?,
+        body.replace("#甲/乙", "#甲")
+    );
+    Ok(())
 }
