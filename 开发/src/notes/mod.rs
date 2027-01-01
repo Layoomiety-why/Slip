@@ -43,6 +43,56 @@ pub fn tags(s: &str) -> BTreeSet<String> {
     all
 }
 
+pub fn batch_tags(input: &str) -> anyhow::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for word_in in input.split_whitespace() {
+        let path = word_in.strip_prefix('#').unwrap_or(word_in);
+        anyhow::ensure!(
+            path.chars().all(word) && path.split('/').all(|p| !p.is_empty()),
+            "标签格式无效，请用空格分隔，层级用 /"
+        );
+        if !names.iter().any(|v| v == path) {
+            names.push(path.to_owned());
+        }
+    }
+    anyhow::ensure!(!names.is_empty(), "请先输入或选择标签");
+    Ok(names)
+}
+
+pub fn append_tags(body: &str, names: &[String]) -> anyhow::Result<String> {
+    let mut explicit = BTreeSet::new();
+    visit_tags(body, |name, _| {
+        explicit.insert(name.to_owned());
+    });
+    let missing: Vec<_> = names
+        .iter()
+        .filter(|name| !explicit.contains(*name))
+        .map(|n| format!("#{n}"))
+        .collect();
+    if missing.is_empty() {
+        return Ok(body.to_owned());
+    }
+    let result = format!(
+        "{}{}{}",
+        body,
+        if body.is_empty() || body.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        },
+        missing.join(" ")
+    );
+    let mut found = BTreeSet::new();
+    visit_tags(&result, |name, _| {
+        found.insert(name.to_owned());
+    });
+    anyhow::ensure!(
+        names.iter().all(|v| found.contains(v)) && explicit.is_subset(&found),
+        "部分笔记或草稿末尾无法识别标签，请检查 Markdown 是否闭合"
+    );
+    Ok(result)
+}
+
 fn visit_tags(s: &str, mut visit: impl FnMut(&str, usize)) {
     let mut skip = 0;
     for (ev, range) in markdown(s).into_offset_iter() {

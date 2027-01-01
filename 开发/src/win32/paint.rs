@@ -2,11 +2,11 @@ use super::*;
 pub const BODY_FACE: &str = "Microsoft YaHei UI";
 pub const BODY_SIZE: i32 = 14;
 pub const WHITE: u32 = 0xffffff;
-pub const GRAY: u32 = 0x969696;
-pub const BG: u32 = 0xf9f9f9;
+pub const GRAY: u32 = 0x717c84;
+pub const BG: u32 = 0xf5f6f7;
 pub const GREEN: u32 = 0x2dcc80;
-pub const BLUE: u32 = 0x618aff;
-pub const INK: u32 = 0x333333;
+pub const BLUE: u32 = 0x416cca;
+pub const INK: u32 = 0x242d31;
 // White glyphs on accent backgrounds stay white in both themes.
 pub const PAPER: u32 = 0x1000000;
 thread_local! {pub static DARK:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
@@ -21,6 +21,8 @@ pub fn rgb(v: u32) -> u32 {
             INK => 0xe5e8ee,
             GRAY => 0xa2a9b5,
             BLUE => 0x94b0ff,
+            0xdcf3e9 => 0x204537,
+            0x087957 => 0x83e3ba,
             GREEN => 0x219b69,
             0x171717 | 0x202020 | 0x222222 => 0xf1f3f6,
             0xebebeb | 0xf4f4f4 => 0x30343b,
@@ -58,7 +60,7 @@ impl Fonts {
             (BODY_SIZE, 400),
             (12, 400),
             (17, 700),
-            (25, 600),
+            (23, 600),
             (11, 600),
             (14, 700),
             (18, 700),

@@ -21,6 +21,28 @@ pub struct Note {
     pub parts: Vec<Piece>,
 }
 impl Note {
+    // Only promote an entire line of plain tags, never Markdown or an inline tag.
+    pub fn header_end(&self) -> Option<usize> {
+        let (line, rest) = self.body.split_once('\n')?;
+        if rest.trim().is_empty()
+            || !line.starts_with('#')
+            || !crate::notes::chunks(line)
+                .iter()
+                .all(|(s, tag)| *tag || s.trim().is_empty())
+        {
+            return None;
+        }
+        let end = self.parts.iter().position(|p| matches!(p, Piece::Break))?;
+        let mut seen = false;
+        for part in &self.parts[..end] {
+            match part {
+                Piece::Tag(_) => seen = true,
+                Piece::Text(t, _) if t.trim().is_empty() => {}
+                _ => return None,
+            }
+        }
+        seen.then_some(end)
+    }
     pub fn parse(&mut self, body: String) {
         self.body = body;
         self.parts.clear();

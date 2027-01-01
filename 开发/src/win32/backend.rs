@@ -200,6 +200,11 @@ impl App {
             self.reset();
         }
         let active = !read(self.search).trim().is_empty();
+        if !active {
+            self.filter = 0;
+            self.only_img = false;
+            self.oldest = false;
+        }
         if active && !self.searching {
             self.previous_scroll = self.scroll;
         }

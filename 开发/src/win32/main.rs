@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod backend;
+mod batch;
 mod card_menu;
 mod input;
 mod instance;
@@ -95,6 +96,11 @@ enum Act {
     Library,
     Export,
     Batch,
+    Heat,
+    AddTags,
+    PickTag(String),
+    ApplyTags,
+    CancelTags,
     DeleteSelected,
     Done,
     Select(usize),
@@ -143,6 +149,8 @@ struct App {
     count: usize,
     untagged: i64,
     menu_tag: (String, bool),
+    heat_hidden: bool,
+    tagging: bool,
     rename: HWND,
     renaming: Option<(String, bool)>,
     rename_error: &'static str,
@@ -162,6 +170,7 @@ impl App {
     unsafe fn init(win: HWND, lib: Library) -> Self {
         let fonts = Fonts::new(GetDpiForWindow(win) as _);
         let night = std::fs::read(lib.dir.join("theme.txt")).is_ok_and(|t| t == b"dark");
+        let heat_hidden = lib.dir.join("heat-hidden").exists();
         apply_theme(win, night);
         rich::load();
         let make = |style| {
@@ -246,6 +255,8 @@ impl App {
             count: 0,
             untagged: 0,
             menu_tag: Default::default(),
+            tagging: false,
+            heat_hidden,
             rename,
             renaming: None,
             rename_error: "",
@@ -583,6 +594,19 @@ impl App {
             Act::Export => {
                 ok(self.export_selected());
             }
+            Act::Heat => {
+                let path = self.lib.dir.join("heat-hidden");
+                let result = if self.heat_hidden {
+                    std::fs::remove_file(path)
+                } else {
+                    std::fs::write(path, [])
+                };
+                if ok(result.map_err(Into::into)).is_some() {
+                    self.heat_hidden = !self.heat_hidden;
+                    self.side = 0;
+                }
+            }
+            Act::AddTags | Act::PickTag(_) | Act::ApplyTags | Act::CancelTags => self.tag_action(a),
             Act::Batch => {
                 if self.view == "@rand" && !self.searching {
                     self.sel = Some(self.notes.iter().map(|n| n.id).collect());
@@ -630,11 +654,13 @@ impl App {
                 continue;
             }
             let (l, t, r, b) = match a {
+                Act::Go(t) if t.starts_with('@') && t.len() == 11 => (0, 0, self.left, 10000),
                 Act::TagRow(..) | Act::TagMenu(..) | Act::Go(_) | Act::Fold(_)
                     if *x < self.left =>
                 {
                     (0, *y - 2, self.left, *y + h + 2)
                 }
+                Act::PickTag(_) | Act::Heat => (*x, *y, *x + w, *y + h),
                 Act::Sidebar => (*x - 72, *y - 2, *x + 142, 78),
                 Act::Select(_) => (*x, *y, *x + 40, *y + h),
                 Act::Settings
@@ -833,6 +859,7 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
             u.skip_release = !u.finish_rename(true);
             return Some(0);
         }
+        WM_LBUTTONDOWN if u.tagging => return Some(0),
         WM_LBUTTONDOWN => {
             u.picker.hide();
             let (x, y) = point(w, b, false);
@@ -865,6 +892,11 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
         x if x == WM_APP + 8 => {
             if u.renaming.is_some() && GetFocus() != u.rename {
                 u.finish_rename(true);
+            }
+        }
+        WM_COMMAND if b as HWND == u.rename && u.tagging => {
+            if (a >> 16) == EN_CHANGE as usize {
+                redraw(w);
             }
         }
         WM_COMMAND if b as HWND == u.rename => {
@@ -946,7 +978,7 @@ unsafe fn dispatch(u: &mut App, msg: u32, a: usize, b: isize) -> Option<isize> {
             u.hover_at(h);
         }
         windows_sys::Win32::UI::Controls::WM_MOUSELEAVE => u.hover_at(None),
-        WM_MOUSEWHEEL if u.settings.open => return Some(0),
+        WM_MOUSEWHEEL if u.settings.open || u.tagging => return Some(0),
         WM_MOUSEWHEEL => {
             let (x, _) = point(w, b, true);
             if u.renaming.is_some() && x < u.left {
@@ -1140,6 +1172,18 @@ unsafe extern "system" fn wnd(w: HWND, msg: u32, a: usize, b: isize) -> isize {
 unsafe fn key(u: &mut App, msg: &MSG) -> bool {
     let ctrl = GetKeyState(VK_CONTROL as _) < 0;
     let k = msg.wParam as u16;
+    if u.tagging {
+        if input::composing(u.rename) || k == VK_PROCESSKEY {
+            return false;
+        }
+        match k {
+            VK_ESCAPE => u.tag_action(Act::CancelTags),
+            VK_RETURN => u.tag_action(Act::ApplyTags),
+            _ => return false,
+        }
+        redraw(u.win);
+        return true;
+    }
     if u.settings.open {
         if k == VK_ESCAPE {
             u.act(Act::Settings, false, false);

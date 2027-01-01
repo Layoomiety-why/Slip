@@ -1,4 +1,21 @@
 use super::*;
+fn card_stamp(note: &Note) -> String {
+    let today = Local::now().date_naive();
+    let day = match (today - note.date).num_days() {
+        0 => "今天".into(),
+        1 => "昨天".into(),
+        _ if today.year() == note.date.year() => {
+            format!("{} 月 {} 日", note.date.month(), note.date.day())
+        }
+        _ => note.date.to_string(),
+    };
+    format!(
+        "{day}  {}{}",
+        note.time,
+        if note.pinned { "    置顶" } else { "" }
+    )
+}
+
 fn action_top(y: i32, ht: i32) -> i32 {
     y + 19 + ht + 5
 }
@@ -8,7 +25,13 @@ fn icon(c: &Canvas, x: i32, y: i32, i: i32, color: u32) {
             0 => {
                 for a in [0, 9] {
                     for b in [0, 9] {
-                        c.rect(x + a, y + b, 7, 7, 2, color)
+                        c.poly(
+                            x + a,
+                            y + b,
+                            &[(0, 0), (6, 0), (6, 6), (0, 6), (0, 0)],
+                            color,
+                            false,
+                        )
                     }
                 }
             }
@@ -21,12 +44,18 @@ fn icon(c: &Canvas, x: i32, y: i32, i: i32, color: u32) {
                     false,
                 );
                 c.rect(x + 4, y + 4, 3, 3, 2, color);
+                c.poly(x, y, &[(0, 16), (16, 0)], color, false);
             }
             2 => {
-                c.rect(x + 1, y, 6, 9, 3, color);
-                c.rect(x + 3, y + 10, 5, 3, 2, color);
-                c.rect(x + 10, y + 4, 6, 9, 3, color);
-                c.rect(x + 10, y + 14, 5, 3, 2, color);
+                for line in [
+                    &[(0, 3), (4, 3), (12, 13), (17, 13)][..],
+                    &[(14, 10), (17, 13), (14, 16)],
+                    &[(0, 13), (4, 13), (6, 10)],
+                    &[(10, 6), (12, 3), (17, 3)],
+                    &[(14, 0), (17, 3), (14, 6)],
+                ] {
+                    c.poly(x, y, line, color, false);
+                }
             }
             3 => {
                 c.poly(
@@ -63,7 +92,7 @@ fn icon(c: &Canvas, x: i32, y: i32, i: i32, color: u32) {
         }
     }
 }
-unsafe fn locate(e: HWND, c: &Canvas, x: i32, y: i32, w: i32, h: i32, show: bool) {
+pub(super) unsafe fn locate(e: HWND, c: &Canvas, x: i32, y: i32, w: i32, h: i32, show: bool) {
     if !show {
         if IsWindowVisible(e) != 0 {
             ShowWindow(e, SW_HIDE);
@@ -103,8 +132,7 @@ impl App {
             c.rect(r - 52 + i * 6, y + 28, 3, 3, 2, GRAY);
         }
         self.hits.push(Hit(r - 60, y + 14, 30, 31, Act::Library));
-        c.rect(l + 41, y + 22, 29, 16, 3, 0xa2a2a2);
-        c.text(l + 46, y + 30, "Slip", 4, WHITE);
+        c.text(l + 44, y + 31, "Slip", 5, GRAY);
         for (i, (n, cap)) in [
             (self.count as i64, "笔记"),
             (self.tags.len() as i64, "标签"),
@@ -118,66 +146,95 @@ impl App {
                 1 => (l + r - 25) / 2,
                 _ => r - c.width(&n.to_string(), 3),
             };
-            c.text(x, y + 73, &n.to_string(), 3, GRAY);
-            c.text(x, y + 103, cap, 1, GRAY);
+            c.text(x, y + 72, &n.to_string(), 3, INK);
+            c.text(x, y + 96, cap, 1, GRAY);
         }
-        y += 127;
-        let gap = (w * 61 / 10000).clamp(5, 10);
-        let sz = (r - l - gap * 11) / 12;
-        let today = Local::now().date_naive();
-        let mut prev = 0;
-        for i in 0..84 {
-            let d = today - Days::new((83 - i) as _);
-            let ds = d.to_string();
-            let count = self.daycounts.get(&ds).copied().unwrap_or(0);
-            let x = l + (r - l - sz) * (i / 7) / 11;
-            let top = y + (sz + gap) * (i % 7);
-            let a = Act::Go(format!("@{ds}"));
-            let border =
-                i == 83 || self.view == format!("@{ds}") || self.hover.as_ref() == Some(&a);
-            let b = border as i32;
-            if border {
-                c.rect(x, top, sz, sz, 3, 0xaaaaaa)
-            }
-            c.rect(
-                x + b,
-                top + b,
-                sz - b * 2,
-                sz - b * 2,
-                3,
-                [0xeeeeee, 0xc1e8d3, 0x8ddab3, 0x3ecc88][count.min(3)],
-            );
-            self.hits.push(Hit(x, top, sz, sz, a));
-            if i % 7 == 0 && prev != d.month() {
-                prev = d.month();
-                c.text(
-                    x,
-                    y + 7 * (sz + gap) + 5,
-                    [
-                        "",
-                        "一月",
-                        "二月",
-                        "三月",
-                        "四月",
-                        "五月",
-                        "六月",
-                        "七月",
-                        "八月",
-                        "九月",
-                        "十月",
-                        "十一月",
-                        "十二月",
-                    ][prev as usize],
-                    1,
-                    GRAY,
+        y += 120;
+        let mut tooltip = None;
+        if !self.heat_hidden {
+            let gap = 4;
+            let sz = (r - l - gap * 15) / 16;
+            let today = Local::now().date_naive();
+            let mut prev = 0;
+            let mut next_label = l;
+            for i in 0..112 {
+                let d = today - Days::new((111 - i) as _);
+                let ds = d.to_string();
+                let count = self.daycounts.get(&ds).copied().unwrap_or(0);
+                let x = l + (r - l - sz) * (i / 7) / 15;
+                let top = y + (sz + gap) * (i % 7);
+                let a = Act::Go(format!("@{ds}"));
+                let border =
+                    i == 111 || self.view == format!("@{ds}") || self.hover.as_ref() == Some(&a);
+                if self.hover.as_ref() == Some(&a) {
+                    tooltip = Some((top, format!("{ds}   {count} 条")));
+                }
+                let b = border as i32;
+                if border {
+                    c.rect(x, top, sz, sz, 3, 0xaaaaaa)
+                }
+                c.rect(
+                    x + b,
+                    top + b,
+                    sz - b * 2,
+                    sz - b * 2,
+                    3,
+                    [0xeeeeee, 0xc1e8d3, 0x8ddab3, 0x3ecc88][count.min(3)],
                 );
+                self.hits.push(Hit(x, top, sz, sz, a));
+                if i % 7 == 0 && prev != d.month() && x >= next_label && x + 40 < r - 13 {
+                    prev = d.month();
+                    next_label = x + 43;
+                    c.text(
+                        x,
+                        y + 7 * (sz + gap) + 10,
+                        [
+                            "",
+                            "一月",
+                            "二月",
+                            "三月",
+                            "四月",
+                            "五月",
+                            "六月",
+                            "七月",
+                            "八月",
+                            "九月",
+                            "十月",
+                            "十一月",
+                            "十二月",
+                        ][prev as usize],
+                        1,
+                        GRAY,
+                    );
+                }
             }
+            y += 7 * (sz + gap) + 10;
+        } else {
+            c.text(l, y, "记录热力图", 1, GRAY);
         }
-        y += 7 * (sz + gap) + 29;
+        c.poly(
+            r - 13,
+            y - 3,
+            if self.heat_hidden {
+                &[(0, 0), (5, 5), (10, 0)]
+            } else {
+                &[(0, 5), (5, 0), (10, 5)]
+            },
+            GRAY,
+            false,
+        );
+        self.hits.push(Hit(r - 26, y - 11, 32, 24, Act::Heat));
+        if let Some((top, label)) = tooltip {
+            let tw = c.width(&label, 1) + 20;
+            let ty = if top < 36 { top + 18 } else { top - 34 };
+            c.rect(l, ty, tw, 28, 7, 0x393e47);
+            c.text(l + 10, ty + 14, &label, 1, WHITE);
+        }
+        y += 30;
         let nav = |this: &mut Self, at: i32, k: &str, name: &str, idx: i32| {
             let a = Act::Go(k.into());
             let selected = this.view == k;
-            let color = if selected { WHITE } else { 0x202020 };
+            let color = if selected { 0x087957 } else { INK };
             if selected || this.hover.as_ref() == Some(&a) {
                 c.rect(
                     l - 7,
@@ -185,7 +242,7 @@ impl App {
                     r - l + 15,
                     31,
                     9,
-                    if selected { GREEN } else { 0xeeeeee },
+                    if selected { 0xdcf3e9 } else { 0xeeeeee },
                 )
             }
             icon(c, l, at + 7, idx, color);
@@ -205,17 +262,25 @@ impl App {
                     y + 15,
                     &num,
                     1,
-                    if self.view == v { WHITE } else { GRAY },
+                    if self.view == v { 0x087957 } else { GRAY },
                 );
             }
-            y += 32;
+            y += 37;
         }
-        y += 29;
-        c.text(l, y, "置顶标签", 1, GRAY);
-        y += 14;
+        y += 22;
+        let has_pins = self.tags.keys().any(|t| self.pinned.contains(t));
+        if has_pins {
+            c.text(l, y, "置顶标签", 1, GRAY);
+            y += 14;
+        }
         for pin in [true, false] {
+            if pin && !has_pins {
+                continue;
+            }
             if !pin {
-                y += 33;
+                if has_pins {
+                    y += 26;
+                }
                 c.text(l, y, "全部标签", 1, GRAY);
                 y += 17;
             }
@@ -230,7 +295,7 @@ impl App {
                 } else {
                     t.matches('/').count().min(5) as i32
                 };
-                let x = l + depth * 24;
+                let x = l + 17 + depth * 22;
                 let name = if pin {
                     t
                 } else {
@@ -290,11 +355,11 @@ impl App {
                             r - x + 13,
                             31,
                             9,
-                            if on { GREEN } else { 0xeeeeee },
+                            if on { 0xdcf3e9 } else { 0xeeeeee },
                         );
                     }
-                    let col = if on { WHITE } else { 0x222222 };
-                    c.text(x + 2, y + 15, "#", 8, col);
+                    let col = if on { 0x087957 } else { INK };
+                    c.text(x + 2, y + 15, "#", 0, if on { col } else { GRAY });
                     let save = SaveDC(c.dc);
                     let num = count.to_string();
                     let nw = c.width(&num, 1);
@@ -309,33 +374,37 @@ impl App {
                                 25,
                                 25,
                                 7,
-                                if on { 0x179864 } else { 0xdddddd },
+                                if on { 0xc1e8d3 } else { 0xe9e9e9 },
                             );
                         }
                         for dy in [8, 14, 20] {
                             c.rect(r - 9, y + dy, 3, 3, 2, col);
                         }
                     } else {
-                        c.text(r - nw - 5, y + 15, &num, 1, if on { WHITE } else { GRAY })
+                        c.text(r - nw - 5, y + 15, &num, 1, if on { col } else { GRAY })
                     }
                     self.hits.push(Hit(x - 4, y, r - x + 12, 31, act));
                     self.hits.push(Hit(r - 21, y, 28, 31, menu));
-                    if !pin && self.tags.keys().any(|a| a.starts_with(&format!("{t}/"))) {
+                    if !pin
+                        && self
+                            .tags
+                            .range(format!("{t}/")..)
+                            .next()
+                            .is_some_and(|(a, _)| a.starts_with(&format!("{t}/")))
+                    {
                         let open = !self.fold.contains(t);
                         let act = Act::Fold(t.clone());
-                        if !open || hot || self.hover.as_ref() == Some(&act) {
-                            c.poly(
-                                x - 13,
-                                y + 12,
-                                if open {
-                                    &[(0, 1), (4, 5), (8, 1)]
-                                } else {
-                                    &[(1, 0), (5, 4), (1, 8)]
-                                },
-                                GRAY,
-                                false,
-                            )
-                        }
+                        c.poly(
+                            x - 13,
+                            y + 12,
+                            if open {
+                                &[(0, 1), (4, 5), (8, 1)]
+                            } else {
+                                &[(1, 0), (5, 4), (1, 8)]
+                            },
+                            GRAY,
+                            false,
+                        );
                         self.hits.push(Hit(x - 18, y, 18, 31, act));
                     }
                 }
@@ -397,9 +466,10 @@ impl App {
         if hot {
             c.rect(bx, 15, 30, 30, 7, 0xeaeaea);
         }
-        for j in 0..3 {
-            c.rect(bx + 7, 24 + j * 5, 16, 2, 1, if hot { INK } else { GRAY });
-        }
+        let col = if hot { INK } else { GRAY };
+        c.rect(bx + 6, 22, 19, 16, 3, col);
+        c.rect(bx + 8, 24, 15, 12, 1, if hot { 0xeaeaea } else { BG });
+        c.rect(bx + 12, 24, 2, 12, 0, col);
         self.hits.push(Hit(bx, 14, 30, 32, Act::Sidebar));
         let x = self.left + if self.collapsed { 39 } else { 0 };
         let box_x = right - 255;
@@ -465,7 +535,7 @@ impl App {
             20,
             if self.searching { 179 } else { 206 },
             21,
-            self.zoom.is_none() && !self.settings.open,
+            self.zoom.is_none() && !self.settings.open && !self.tagging,
         );
     }
     unsafe fn compose(&mut self, c: &Canvas, x: i32, y: i32, w: i32, h: i32) -> i32 {
@@ -591,7 +661,48 @@ impl App {
             .as_ref()
             .filter(|s| s.id == id)
             .map_or(0..0, selection::Selection::range);
-        for piece in &self.notes[idx].parts.clone() {
+        let note = &self.notes[idx];
+        let mut skip = 0;
+        if let Some(end) = note.header_end() {
+            // Reserve room for pin, checkbox and overflow actions even outside selection mode.
+            let label = card_stamp(note);
+            let offset = c.width(&label, 9) + 16;
+            let width: i32 = note.parts[..end]
+                .iter()
+                .map(|part| match part {
+                    Piece::Tag(t) => c.width(&format!("#{t}"), 1) + 18,
+                    Piece::Text(t, _) => c.width(t, 1),
+                    _ => 0,
+                })
+                .sum();
+            if offset + width + 64 <= w {
+                skip = end + 1;
+                if draw {
+                    let mut left = x + offset + if self.sel.is_some() { 24 } else { 0 };
+                    let top = start - 32;
+                    for part in &note.parts[..end] {
+                        if let Piece::Tag(t) = part {
+                            let text = format!("#{t}");
+                            let tw = c.width(&text, 1);
+                            c.rect(left, top + 2, tw + 12, 20, 7, 0xedf2ff);
+                            highlight(c, left + 6, top, &text, 1, &self.words);
+                            c.text(left + 6, top + 12, &text, 1, BLUE);
+                            card.run(c, left + 6, top, tw, &text, 1, &range);
+                            self.hits
+                                .push(Hit(left, top, tw + 12, 24, Act::Go(t.clone())));
+                            left += tw + 18;
+                        } else if let Piece::Text(t, _) = part {
+                            let tw = c.width(t, 1);
+                            card.run(c, left, top, tw, t, 1, &range);
+                            left += tw;
+                        }
+                    }
+                    card.newline();
+                }
+            }
+        }
+        let body_parts = self.notes[idx].parts[skip..].to_vec();
+        for piece in &body_parts {
             match piece {
                 Piece::Break => {
                     card.newline();
@@ -759,22 +870,24 @@ impl App {
         }
         if let Some(ids) = &self.sel {
             let count = format!("已选 {} 条", ids.len());
-            let gap = 32;
+            let gap = if cw < 550 { 20 } else { 32 };
             let mut xx = x + 5;
             c.text(xx, start + 14, &count, 0, INK);
             xx += c.width(&count, 0) + gap;
             for (lab, a) in [
                 ("全选", Act::Batch),
+                ("添加标签", Act::AddTags),
                 ("导出", Act::Export),
                 ("删除", Act::DeleteSelected),
                 ("完成", Act::Done),
             ] {
                 let delete = a == Act::DeleteSelected;
-                if delete && self.view == "@trash" {
+                let needs_selection = delete || a == Act::AddTags;
+                if needs_selection && self.view == "@trash" {
                     continue;
                 }
                 let width = c.width(lab, 0);
-                let disabled = delete && ids.is_empty();
+                let disabled = needs_selection && ids.is_empty();
                 c.text(
                     xx,
                     start + 14,
@@ -889,18 +1002,7 @@ impl App {
                     }
                     tx += 24;
                 }
-                c.text(
-                    tx,
-                    y + 26,
-                    &format!(
-                        "{} {}{}",
-                        n.date,
-                        n.time,
-                        if n.pinned { "    置顶" } else { "" }
-                    ),
-                    9,
-                    GRAY,
-                );
+                c.text(tx, y + 26, &card_stamp(n), 9, GRAY);
                 if n.trash {
                     c.text(right - 47, y + 26, "恢复", 1, BLUE);
                     self.hits
@@ -965,6 +1067,9 @@ impl App {
                 1,
                 WHITE,
             );
+        }
+        if self.tagging {
+            self.tag_panel(c, w, h);
         }
         if self.settings.open {
             self.about(c, w, h);

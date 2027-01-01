@@ -105,6 +105,41 @@ impl Store {
         }
         Ok(())
     }
+    pub fn add_tags(&mut self, ids: &std::collections::BTreeSet<usize>, input: &str) -> Result<()> {
+        ensure!(!ids.is_empty(), "未选择笔记");
+        let names = batch_tags(input)?;
+        let tx = self.0.transaction()?;
+        for &id in ids {
+            let body: String = tx
+                .query_row("SELECT body FROM notes WHERE id=? AND trash=0", [id], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .ok_or_else(|| anyhow::anyhow!("笔记已变化，未添加标签"))?;
+            let next = append_tags(&body, &names)?;
+            if next != body {
+                tx.execute("UPDATE notes SET body=? WHERE id=?", params![next, id])?;
+                tx.execute("DELETE FROM tags WHERE note=?", [id])?;
+                for name in tags(&next) {
+                    tx.execute("INSERT INTO tags VALUES(?,?)", params![name, id])?;
+                }
+            }
+            let key = format!("edit:{id}");
+            if let Some(draft) = tx
+                .query_row("SELECT body FROM drafts WHERE name=?", [&key], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()?
+            {
+                tx.execute(
+                    "UPDATE drafts SET body=? WHERE name=?",
+                    params![append_tags(&draft, &names)?, key],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
     pub fn trash_selected(&mut self, ids: &std::collections::BTreeSet<usize>) -> Result<()> {
         let tx = self.0.transaction()?;
         {

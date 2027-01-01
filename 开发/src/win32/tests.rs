@@ -235,8 +235,31 @@ fn shortcuts_and_search() -> anyhow::Result<()> {
         set(app.search, "2000-01-01..2001-01-01");
         app.search_now();
         assert_eq!(app.total, 0);
+        app.filter = 3;
+        app.only_img = true;
         app.act(Act::Clear, false, false);
         assert_eq!(app.scroll, 140);
+        assert_eq!(
+            (app.filter, app.oldest, app.only_img, app.searching),
+            (0, false, false, false)
+        );
+        assert_eq!(app.notes.len(), 20);
+        app.act(Act::Go("记录".into()), false, false);
+        set(app.search, "中文");
+        app.search_now();
+        app.only_img = true;
+        app.filter = 2;
+        app.oldest = true;
+        app.refresh();
+        assert!(app.notes.is_empty());
+        set(app.search, "");
+        app.search_now();
+        assert_eq!(app.view, "记录");
+        assert_eq!(app.notes.len(), 20);
+        assert_eq!(
+            (app.filter, app.oldest, app.only_img, app.searching),
+            (0, false, false, false)
+        );
         drop(app);
         DestroyWindow(w);
     }
@@ -625,4 +648,88 @@ fn legacy_tag_spacing() {
     ] {
         assert_eq!(editor_text(s), s);
     }
+}
+
+#[test]
+fn first_line_layout() {
+    for (body, header) in [
+        ("#科研/问题 #读书\n正文", true),
+        ("#标签\n正文 #末尾", true),
+        ("#标签 混排\n正文", false),
+        ("正文 #标签\n正文", false),
+        ("正文\n#标签", false),
+        ("# 标题\n正文", false),
+        ("#单独", false),
+        ("~~~\n#代码\n~~~", false),
+    ] {
+        let mut n = Note::default();
+        n.parse(body.into());
+        assert_eq!(n.header_end().is_some(), header, "{body}");
+        assert_eq!(n.body, body);
+    }
+}
+
+#[test]
+fn batch_tagging() -> anyhow::Result<()> {
+    let dir = fixture("批量添加");
+    unsafe {
+        let w = host();
+        let mut app = App::init(w, Library::open(&dir)?);
+        let db = &mut app.lib.db;
+        let image = db.store_image(&[1, 2, 3])?;
+        let original = format!("#分类/甲\n**原文** ![图片](slip:{image})");
+        db.save(0, &original, "")?;
+        db.save(0, "第二条", "")?;
+        db.save(0, "~~~\n#未闭合", "")?;
+        db.write_draft("edit:1", "草稿")?;
+        let before: i64 =
+            db.0.query_row("SELECT created FROM notes WHERE id=1", [], |r| r.get(0))?;
+        assert!(db.add_tags(&BTreeSet::from([1, 3]), "#回滚").is_err());
+        assert_eq!(db.draft("edit:1")?.as_deref(), Some("草稿"));
+        assert!(db.add_tags(&BTreeSet::from([1]), "错误//标签").is_err());
+        app.index();
+        app.act(Act::Go("@untagged".into()), false, false);
+        app.sel = Some(BTreeSet::from([2]));
+        app.tag_action(Act::AddTags);
+        app.tag_action(Act::CancelTags);
+        assert_eq!(app.untagged, 2);
+        app.tag_action(Act::AddTags);
+        app.tag_action(Act::PickTag("分类/甲".into()));
+        app.tag_action(Act::ApplyTags);
+        assert_eq!(app.untagged, 1);
+        assert_eq!(app.notes[0].id, 3);
+        app.act(Act::Go("分类".into()), false, false);
+        app.act(Act::Batch, false, false);
+        app.tag_action(Act::AddTags);
+        set(app.rename, "#分类/甲 #新/签 新/签");
+        app.tag_action(Act::ApplyTags);
+        assert_eq!(app.tags["新/签"], 2);
+        assert_eq!(
+            app.lib.db.draft("edit:1")?.unwrap(),
+            "草稿\n#分类/甲 #新/签"
+        );
+        app.act(Act::Heat, false, false);
+        drop(app);
+        DestroyWindow(w);
+        let w = host();
+        let mut app = App::init(w, Library::open(&dir)?);
+        assert!(app.heat_hidden);
+        app.act(Act::Go("新/签".into()), false, false);
+        app.toggle(1, true);
+        assert_eq!(app.selected()?.len(), 1);
+        app.act(Act::Go("@trash".into()), false, false);
+        app.act(Act::Restore(1), false, false);
+        app.act(Act::Go("新/签".into()), false, false);
+        let rows = app.selected()?;
+        let first = rows.iter().find(|n| n.id == 1).unwrap();
+        assert_eq!(first.time, before);
+        assert_eq!(first.body, format!("{original}\n#新/签"));
+        let path = app.lib.db.export(&dir, &rows)?;
+        let text = std::fs::read_to_string(path)?;
+        assert!(text.contains("**原文**") && text.contains("#新/签"));
+        drop(app);
+        DestroyWindow(w);
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
 }
